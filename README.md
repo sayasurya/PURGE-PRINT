@@ -66,3 +66,7 @@ Pushing a version tag (`v*`) triggers [`.github/workflows/release.yml`](.github/
 git tag v0.2.0
 git push origin v0.2.0
 ```
+
+
+Email: suryasaya096@gmail.com
+Password: AuraPrint@2026!
