@@ -2758,209 +2758,213 @@ export default function App() {
               </section>
             )}
 
-            {/* PANEL 2: CUSTOMER QR & STANDEE */}
+            {/* PANEL 2: COUNTER & PRINTERS (2-COLUMN SIDE-BY-SIDE) */}
             {activePanel === 'qr' && (
-              <section className="flex flex-col gap-4">
-                <div>
-                  <h2 className="text-lg font-bold text-foreground">Customer Upload QR &amp; Standee</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Customers scan this permanent QR code from their phone to send PDFs or ID card photos to your counter.
-                  </p>
-                </div>
-
-                <div className="bg-card border border-border rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row items-center gap-6">
-                  <div
-                    className="p-3 bg-white rounded-2xl shadow-md border border-slate-200 cursor-pointer shrink-0"
-                    onClick={() => {
-                      setModalQrTab('cloud')
-                      setShowQrModal(true)
-                    }}
-                    title="Click to enlarge QR"
-                  >
-                    <QRCodeSVG
-                      id="permanent-counter-qr"
-                      value={permanentCustomerUrl}
-                      size={160}
-                      level="M"
-                      includeMargin={false}
-                    />
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start pb-28">
+                {/* Left Column: Counter & Cloud Intake */}
+                <section className="flex flex-col gap-5 min-w-0">
+                  <div>
+                    <h2 className="text-lg font-bold text-foreground">Customer Upload QR &amp; Standee</h2>
+                    <p className="text-xs text-muted-foreground">
+                      Customers scan this permanent QR code from their phone to send PDFs or ID card photos to your counter.
+                    </p>
                   </div>
 
-                  <div className="flex flex-col gap-4 flex-1 w-full min-w-0">
+                  <div className="bg-card border border-border/80 rounded-3xl p-6 shadow-sm flex flex-col sm:flex-row items-center gap-6">
+                    <div
+                      className="p-3 bg-white rounded-2xl shadow-md border border-slate-200 cursor-pointer shrink-0"
+                      onClick={() => {
+                        setModalQrTab('cloud')
+                        setShowQrModal(true)
+                      }}
+                      title="Click to enlarge QR"
+                    >
+                      <QRCodeSVG
+                        id="permanent-counter-qr"
+                        value={permanentCustomerUrl}
+                        size={160}
+                        level="M"
+                        includeMargin={false}
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-4 flex-1 w-full min-w-0">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div>
+                          <h3 className="font-bold text-base text-foreground">{shopName || 'Your Print Shop'}</h3>
+                          <span className="text-xs font-mono text-muted-foreground">Shop ID: {shopId || 'Not configured'}</span>
+                        </div>
+                        {!shopLocked && (
+                          <Button variant="outline" size="sm" onClick={() => setShowShopModal(true)} className="text-xs h-8 rounded-xl">
+                            Set Shop ID
+                          </Button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-muted-foreground">Direct Upload Link</label>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs bg-muted/50 border border-border px-3 py-2 rounded-xl select-all truncate flex-1">
+                            {permanentCustomerUrl}
+                          </span>
+                          <Button variant="outline" size="sm" onClick={handleCopyLink} className="h-9 px-3 text-xs gap-1.5 shrink-0 rounded-xl">
+                            {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedLink ? 'Copied' : 'Copy'}</span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          onClick={handlePrintPermanentQrCard}
+                          className="bg-[#FF5722] hover:bg-[#E64A19] text-white font-semibold text-xs h-9 gap-1.5 rounded-xl"
+                        >
+                          <Printer className="w-4 h-4" /> Print Counter Standee
+                        </Button>
+                        <Button
+                          variant="outline"
+                          onClick={() => window.open(permanentCustomerUrl, '_blank')}
+                          className="text-xs h-9 gap-1.5 rounded-xl"
+                        >
+                          <ExternalLink className="w-4 h-4" /> Open Customer Page
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Auto-Print Incoming Cloud Orders Card */}
+                  <div className="bg-card border border-border/80 rounded-3xl p-5 shadow-sm flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-bold text-foreground">Auto-Print Incoming Cloud Orders</span>
+                      <span className="text-xs text-muted-foreground">
+                        Automatically print incoming customer QR uploads without clicking Accept
+                      </span>
+                    </div>
+                    <Switch checked={autoPrintCloud} onCheckedChange={setAutoPrintCloud} />
+                  </div>
+                </section>
+
+                {/* Right Column: Printers & Local Wi-Fi */}
+                <section className="flex flex-col gap-5 min-w-0">
+                  <div>
+                    <h2 className="text-lg font-bold text-foreground">Printers &amp; Local Wi-Fi</h2>
+                    <p className="text-xs text-muted-foreground">
+                      Choose which physical printers handle Black &amp; White vs. Color jobs, and share printers over local Wi-Fi.
+                    </p>
+                  </div>
+
+                  {/* Dual Printer Assignment */}
+                  <div className="bg-card border border-border/80 rounded-3xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="p-4 bg-muted/40 border border-border/80 rounded-2xl flex flex-col gap-2">
+                      <span className="text-xs font-bold text-foreground">Black &amp; White Printer</span>
+                      <span className="text-[11px] text-muted-foreground">Used for standard documents &amp; Xerox</span>
+                      <select
+                        value={selectedBwPrinter}
+                        onChange={e => setSelectedBwPrinter(e.target.value)}
+                        className="w-full text-sm font-medium bg-background border border-border rounded-xl p-2.5 outline-none text-foreground cursor-pointer"
+                      >
+                        {usablePrinters.length === 0 && <option value="">No printers found</option>}
+                        {usablePrinters.map(p => (
+                          <option key={p.name} value={p.name}>
+                            {p.name} {p.online ? '(Online)' : '(Offline)'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="p-4 bg-muted/40 border border-border/80 rounded-2xl flex flex-col gap-2">
+                      <span className="text-xs font-bold text-foreground">Color Printer</span>
+                      <span className="text-[11px] text-muted-foreground">Used for color photos, cards &amp; forms</span>
+                      <select
+                        value={selectedColorPrinter}
+                        onChange={e => setSelectedColorPrinter(e.target.value)}
+                        className="w-full text-sm font-medium bg-background border border-border rounded-xl p-2.5 outline-none text-foreground cursor-pointer"
+                      >
+                        <option value="">Same as B&amp;W Printer</option>
+                        {usablePrinters.map(p => (
+                          <option key={p.name} value={p.name}>
+                            {p.name} {p.online ? '(Online)' : '(Offline)'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Local Wi-Fi & Windows LAN Bridge */}
+                  <div className="bg-card border border-border/80 rounded-3xl p-5 shadow-sm flex flex-col gap-4">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
-                        <h3 className="font-bold text-base text-foreground">{shopName || 'Your Print Shop'}</h3>
-                        <span className="text-xs font-mono text-muted-foreground">Shop ID: {shopId || 'Not configured'}</span>
+                        <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                          <Wifi className="w-4 h-4 text-sky-500" /> Local Wi-Fi &amp; Windows LAN Bridge
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          Print directly from phones or other Windows PCs on the same router without internet.
+                        </p>
                       </div>
-                      {!shopLocked && (
-                        <Button variant="outline" size="sm" onClick={() => setShowShopModal(true)} className="text-xs h-8">
-                          Set Shop ID
-                        </Button>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <label className="text-xs font-semibold text-muted-foreground">Direct Upload Link</label>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs bg-muted/50 border border-border px-3 py-2 rounded-xl select-all truncate flex-1">
-                          {permanentCustomerUrl}
-                        </span>
-                        <Button variant="outline" size="sm" onClick={handleCopyLink} className="h-9 px-3 text-xs gap-1.5 shrink-0">
-                          {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                          <span>{copiedLink ? 'Copied' : 'Copy'}</span>
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between p-3 rounded-xl bg-muted/40 border border-border">
-                      <div className="flex flex-col">
-                        <span className="text-xs font-semibold">Auto-Print Incoming Cloud Orders</span>
-                        <span className="text-[11px] text-muted-foreground">Automatically print without clicking Accept</span>
-                      </div>
-                      <Switch checked={autoPrintCloud} onCheckedChange={setAutoPrintCloud} />
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        onClick={handlePrintPermanentQrCard}
-                        className="bg-[#FF5722] hover:bg-[#E64A19] text-white font-semibold text-xs h-9 gap-1.5"
-                      >
-                        <Printer className="w-4 h-4" /> Print Counter Standee
-                      </Button>
-                      <Button
-                        variant="outline"
-                        onClick={() => window.open(permanentCustomerUrl, '_blank')}
-                        className="text-xs h-9 gap-1.5"
-                      >
-                        <ExternalLink className="w-4 h-4" /> Open Customer Page
+                      <Button size="sm" variant="outline" onClick={handlePrintLocalQrCard} className="gap-1.5 text-xs h-8 rounded-xl">
+                        <Printer className="w-3.5 h-3.5" /> Print Wi-Fi Standee
                       </Button>
                     </div>
-                  </div>
-                </div>
-              </section>
-            )}
 
-            {/* PANEL 3: PRINTERS & LOCAL WI-FI */}
-            {activePanel === 'printers' && (
-              <section className="flex flex-col gap-5">
-                <div>
-                  <h2 className="text-lg font-bold text-foreground">Printers &amp; Local Wi-Fi</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Choose which physical printers handle Black &amp; White vs. Color jobs, and share printers over local Wi-Fi.
-                  </p>
-                </div>
-
-                {/* Dual Printer Assignment */}
-                <div className="bg-card border border-border rounded-2xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="p-4 bg-muted/40 border border-border rounded-xl flex flex-col gap-2">
-                    <span className="text-xs font-bold text-foreground">Black &amp; White Printer</span>
-                    <span className="text-[11px] text-muted-foreground">Used for standard documents &amp; Xerox</span>
-                    <select
-                      value={selectedBwPrinter}
-                      onChange={e => setSelectedBwPrinter(e.target.value)}
-                      className="w-full text-sm font-medium bg-background border border-border rounded-lg p-2.5 outline-none text-foreground cursor-pointer"
-                    >
-                      {usablePrinters.length === 0 && <option value="">No printers found</option>}
-                      {usablePrinters.map(p => (
-                        <option key={p.name} value={p.name}>
-                          {p.name} {p.online ? '(Online)' : '(Offline)'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="p-4 bg-muted/40 border border-border rounded-xl flex flex-col gap-2">
-                    <span className="text-xs font-bold text-foreground">Color Printer</span>
-                    <span className="text-[11px] text-muted-foreground">Used for color photos, cards &amp; forms</span>
-                    <select
-                      value={selectedColorPrinter}
-                      onChange={e => setSelectedColorPrinter(e.target.value)}
-                      className="w-full text-sm font-medium bg-background border border-border rounded-lg p-2.5 outline-none text-foreground cursor-pointer"
-                    >
-                      <option value="">Same as B&amp;W Printer</option>
-                      {usablePrinters.map(p => (
-                        <option key={p.name} value={p.name}>
-                          {p.name} {p.online ? '(Online)' : '(Offline)'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Local Wi-Fi & LAN Bridge */}
-                <div className="bg-card border border-border rounded-2xl p-5 shadow-sm flex flex-col gap-4">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                        <Wifi className="w-4 h-4 text-sky-500" /> Local Wi-Fi &amp; Windows LAN Bridge
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        Print directly from phones or other Windows PCs on the same router without internet.
-                      </p>
-                    </div>
-                    <Button size="sm" variant="outline" onClick={handlePrintLocalQrCard} className="gap-1.5 text-xs h-8">
-                      <Printer className="w-3.5 h-3.5" /> Print Wi-Fi Standee
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-col gap-2">
-                    <HostOption
-                      title="This PC (Share local printer over Wi-Fi / LAN)"
-                      subtitle={`Broadcasting as '${deviceName || 'PurgePrint'}' at ${wirelessIppUrl}`}
-                      selected={!relayStatus.forwarding}
-                      disabled={isSavingRelay}
-                      onSelect={() => selectRelayHost('')}
-                    />
-                    {discoveredHosts.map(h => (
+                    <div className="flex flex-col gap-2">
                       <HostOption
-                        key={h.host}
-                        title={`Send to ${h.name}`}
-                        subtitle={`Windows LAN PC · ${h.ip}:${h.port}`}
-                        address={h.ip}
-                        selected={relayStatus.forwarding && relayStatus.host === h.host}
+                        title="This PC (Share local printer over Wi-Fi / LAN)"
+                        subtitle={`Broadcasting as '${deviceName || 'PurgePrint'}' at ${wirelessIppUrl}`}
+                        selected={!relayStatus.forwarding}
                         disabled={isSavingRelay}
-                        onSelect={() => selectRelayHost(h.host)}
+                        onSelect={() => selectRelayHost('')}
                       />
-                    ))}
-                  </div>
+                      {discoveredHosts.map(h => (
+                        <HostOption
+                          key={h.host}
+                          title={`Send to ${h.name}`}
+                          subtitle={`Windows LAN PC · ${h.ip}:${h.port}`}
+                          address={h.ip}
+                          selected={relayStatus.forwarding && relayStatus.host === h.host}
+                          disabled={isSavingRelay}
+                          onSelect={() => selectRelayHost(h.host)}
+                        />
+                      ))}
+                    </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Input
-                      value={relayHost}
-                      onChange={e => setRelayHost(e.target.value)}
-                      placeholder="Another PC IP (e.g. 192.168.1.15)"
-                      className="font-mono text-xs h-9 flex-1 min-w-[200px]"
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isSavingRelay || !relayHost.trim()}
-                      onClick={() => selectRelayHost(relayHost.trim())}
-                      className="h-9 text-xs gap-1.5"
-                    >
-                      <Laptop className="w-3.5 h-3.5" /> Connect PC
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={relayBusy}
-                      onClick={async () => {
-                        setRelayBusy(true)
-                        try {
-                          await invoke('add_to_windows')
-                        } catch (e) {
-                          console.warn(e)
-                        } finally {
-                          setRelayBusy(false)
-                        }
-                      }}
-                      className="h-9 text-xs text-sky-500"
-                    >
-                      + Add Virtual Printer
-                    </Button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Input
+                        value={relayHost}
+                        onChange={e => setRelayHost(e.target.value)}
+                        placeholder="Another PC IP (e.g. 192.168.1.15)"
+                        className="font-mono text-xs h-9 flex-1 min-w-[200px] rounded-xl"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isSavingRelay || !relayHost.trim()}
+                        onClick={() => selectRelayHost(relayHost.trim())}
+                        className="h-9 text-xs gap-1.5 rounded-xl bg-[#21252B] text-white hover:bg-[#303841] border-[#21252B] dark:bg-muted dark:text-foreground dark:border-border"
+                      >
+                        <Laptop className="w-3.5 h-3.5" /> Connect PC
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={relayBusy}
+                        onClick={async () => {
+                          setRelayBusy(true)
+                          try {
+                            await invoke('add_to_windows')
+                          } catch (e) {
+                            console.warn(e)
+                          } finally {
+                            setRelayBusy(false)
+                          }
+                        }}
+                        className="h-9 text-xs text-[#FF5722] hover:bg-[#FF5722]/10 rounded-xl font-semibold"
+                      >
+                        + Add Virtual Printer
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              </section>
+                </section>
+              </div>
             )}
 
             {/* PANEL 4: DAILY CASH REGISTER & HISTORY */}
@@ -4733,111 +4737,226 @@ export default function App() {
       )}
     </div>
 
-    {/* Printable Counter Standee Card (Visible only during Print / PDF Export) */}
+    {/* Printable Counter Standee Card (Full-Fledged A4 Portrait Fit) */}
     <div id="standee-print-area">
       <div
         style={{
-          border: `3px solid ${printStandeeType === 'wifi' ? '#76ABAE' : '#FF5722'}`,
-          borderRadius: '24px',
-          padding: '38px 28px',
-          maxWidth: '460px',
+          border: '2px solid #cbd5e1',
+          borderRadius: '28px',
           width: '100%',
+          height: '100%',
           margin: '0 auto',
           textAlign: 'center',
           background: '#ffffff',
-          color: '#303841',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
+          color: '#21252B',
+          fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          boxShadow: '0 8px 30px rgba(33, 37, 43, 0.08)',
         }}
       >
+        {/* Top PurgePrint Banner */}
         <div
           style={{
-            display: 'inline-block',
-            background: printStandeeType === 'wifi' ? '#76ABAE18' : '#FF572214',
-            color: printStandeeType === 'wifi' ? '#5E8E91' : '#E64A19',
-            fontSize: '12px',
-            fontWeight: 800,
-            padding: '6px 14px',
-            borderRadius: '999px',
-            marginBottom: '12px',
-            border: `1px solid ${printStandeeType === 'wifi' ? '#76ABAE55' : '#FF572244'}`,
-            letterSpacing: '0.04em',
+            background: '#21252B',
+            padding: '28px 36px',
+            borderBottom: '6px solid #FF5722',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '18px',
+            flexShrink: 0,
           }}
         >
-          {printStandeeType === 'wifi' ? '📶 LOCAL WI-FI SMART PRINT' : '🌐 SELF-SERVICE SMART PRINT'}
-        </div>
-
-        <div style={{ fontSize: '32px', fontWeight: 900, color: '#303841', margin: '0 0 4px', letterSpacing: '-0.5px' }}>
-          AuraPrint
-        </div>
-
-        <div
-          style={{
-            fontSize: '20px',
-            fontWeight: 700,
-            color: printStandeeType === 'wifi' ? '#76ABAE' : '#FF5722',
-            marginBottom: '22px',
-          }}
-        >
-          {shopName || 'PurgePrint Counter'}
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'center', margin: '20px 0' }}>
-          <div style={{ padding: '14px', background: '#ffffff', border: '2px solid #e2e8f0', borderRadius: '18px' }}>
-            <QRCodeSVG
-              value={printStandeeType === 'wifi' ? localPortalUrl : permanentCustomerUrl}
-              size={220}
-              level="M"
-              includeMargin={false}
-            />
+          <div
+            style={{
+              width: '56px',
+              height: '56px',
+              borderRadius: '16px',
+              background: 'rgba(255, 255, 255, 0.08)',
+              border: '1.5px solid rgba(255, 255, 255, 0.16)',
+              padding: '10px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#EFE8DD',
+              flexShrink: 0,
+            }}
+          >
+            <PurgePrintMark className="w-full h-full" />
+          </div>
+          <div style={{ textAlign: 'left' }}>
+            <div style={{ fontSize: '34px', fontWeight: 900, letterSpacing: '-0.8px', lineHeight: 1.05, color: '#ffffff' }}>
+              Purge<span style={{ color: '#FF5722' }}>Print</span>
+            </div>
+            <div style={{ fontSize: '12px', fontWeight: 700, letterSpacing: '0.14em', color: '#94a3b8', marginTop: '5px', textTransform: 'uppercase' }}>
+              {printStandeeType === 'wifi'
+                ? 'LOCAL WI-FI SELF-PRINT · AUTO-PURGING HUB'
+                : 'INSTANT SELF-PRINT · AUTO-PURGING HUB'}
+            </div>
           </div>
         </div>
 
-        <div style={{ fontSize: '21px', fontWeight: 800, color: '#0f172a', margin: '14px 0 6px' }}>
-          Scan to Print — Safe, Easy &amp; Fast
-        </div>
-        <div style={{ fontSize: '14px', color: '#475569', marginBottom: '18px', fontWeight: 600 }}>
-          Point your phone camera at the QR code to upload &amp; print instantly — no app or login needed.
-        </div>
-
+        {/* Standee Body (Fills Remaining A4 Height) */}
         <div
           style={{
+            flex: 1,
+            padding: '32px 36px 28px',
             display: 'flex',
-            justifyContent: 'space-around',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: '12px',
-            padding: '12px 8px',
-            margin: '16px 0',
-            fontSize: '12px',
-            fontWeight: 700,
-            color: '#334155',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'space-between',
           }}
         >
-          <span>🔒 100% Safe</span>
-          <span>✨ Easy 1-Tap</span>
-          <span>⚡ Fast Print</span>
-        </div>
+          {/* Shop Name & Shop ID */}
+          <div>
+            <div style={{ fontSize: '34px', fontWeight: 900, color: '#21252B', textTransform: 'uppercase', letterSpacing: '0.02em', lineHeight: 1.12 }}>
+              {shopName || 'PurgePrint Counter'}
+            </div>
+            {shopId && (
+              <div
+                style={{
+                  display: 'inline-block',
+                  marginTop: '10px',
+                  padding: '5px 16px',
+                  borderRadius: '999px',
+                  background: '#f1f5f9',
+                  border: '1px solid #e2e8f0',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  color: '#475569',
+                }}
+              >
+                Shop ID: {shopId}
+              </div>
+            )}
+          </div>
 
-        <div
-          style={{
-            fontFamily: 'monospace',
-            fontSize: '12px',
-            color: printStandeeType === 'wifi' ? '#2563eb' : '#4f46e5',
-            background: printStandeeType === 'wifi' ? '#eff6ff' : '#f5f3ff',
-            border: `1px solid ${printStandeeType === 'wifi' ? '#bfdbfe' : '#ddd6fe'}`,
-            padding: '8px 14px',
-            borderRadius: '8px',
-            display: 'inline-block',
-            wordBreak: 'break-all',
-            marginTop: '6px',
-            fontWeight: 600,
-          }}
-        >
-          {printStandeeType === 'wifi' ? localPortalUrl : permanentCustomerUrl}
-        </div>
+          {/* Aesthetic QR Code with Viewfinder Corner Brackets & Centered Icon */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '18px' }}>
+            <div
+              style={{
+                position: 'relative',
+                padding: '24px',
+                background: '#ffffff',
+                borderRadius: '32px',
+                border: '2px solid #e2e8f0',
+                boxShadow: '0 10px 30px rgba(33, 37, 43, 0.08)',
+              }}
+            >
+              {/* Signal-Orange L-shaped Viewfinder Brackets */}
+              <span style={{ position: 'absolute', top: '12px', left: '12px', width: '26px', height: '26px', borderTop: '4px solid #FF5722', borderLeft: '4px solid #FF5722', borderTopLeftRadius: '10px' }} />
+              <span style={{ position: 'absolute', top: '12px', right: '12px', width: '26px', height: '26px', borderTop: '4px solid #FF5722', borderRight: '4px solid #FF5722', borderTopRightRadius: '10px' }} />
+              <span style={{ position: 'absolute', bottom: '12px', left: '12px', width: '26px', height: '26px', borderBottom: '4px solid #FF5722', borderLeft: '4px solid #FF5722', borderBottomLeftRadius: '10px' }} />
+              <span style={{ position: 'absolute', bottom: '12px', right: '12px', width: '26px', height: '26px', borderBottom: '4px solid #FF5722', borderRight: '4px solid #FF5722', borderBottomRightRadius: '10px' }} />
 
-        <div style={{ marginTop: '22px', fontSize: '11px', color: '#64748b', fontWeight: 500 }}>
-          Files are automatically deleted immediately after printing.
+              <div style={{ position: 'relative', width: '320px', height: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <QRCodeSVG
+                  value={printStandeeType === 'wifi' ? localPortalUrl : permanentCustomerUrl}
+                  size={320}
+                  level="H"
+                  includeMargin={false}
+                />
+                {/* Centered PurgePrint Icon with White Halo */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    width: '64px',
+                    height: '64px',
+                    borderRadius: '16px',
+                    background: '#21252B',
+                    border: '5px solid #ffffff',
+                    boxShadow: '0 3px 12px rgba(0, 0, 0, 0.22)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '10px',
+                    color: '#FF5722',
+                  }}
+                >
+                  <PurgePrintMark className="w-full h-full" />
+                </div>
+              </div>
+            </div>
+
+            {/* Bold Scan Pill Label */}
+            <div
+              style={{
+                display: 'inline-block',
+                background: '#21252B',
+                color: '#ffffff',
+                fontSize: '15px',
+                fontWeight: 800,
+                letterSpacing: '0.1em',
+                padding: '10px 26px',
+                borderRadius: '999px',
+                textTransform: 'uppercase',
+              }}
+            >
+              SCAN WITH CAMERA TO PRINT
+            </div>
+          </div>
+
+          {/* Bottom Steps, Privacy Trust Badge & Direct URL */}
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+            {/* Horizontal 3-Step Strip */}
+            <div
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-around',
+                gap: '10px',
+                background: '#f8fafc',
+                border: '1.5px solid #e2e8f0',
+                borderRadius: '18px',
+                padding: '16px 20px',
+                fontSize: '15px',
+                fontWeight: 700,
+                color: '#21252B',
+              }}
+            >
+              <span><span style={{ color: '#FF5722' }}>01</span> · Scan QR</span>
+              <span style={{ color: '#94a3b8' }}>→</span>
+              <span><span style={{ color: '#FF5722' }}>02</span> · Upload PDF / Photo</span>
+              <span style={{ color: '#94a3b8' }}>→</span>
+              <span><span style={{ color: '#FF5722' }}>03</span> · Pay &amp; Collect</span>
+            </div>
+
+            {/* Trust Badge */}
+            <div
+              style={{
+                display: 'inline-block',
+                background: '#FFF7ED',
+                border: '1.5px solid #FED7AA',
+                color: '#C2410C',
+                borderRadius: '999px',
+                padding: '8px 20px',
+                fontSize: '14px',
+                fontWeight: 700,
+              }}
+            >
+              No WhatsApp Needed · Files Auto-Deleted After Printing
+            </div>
+
+            {/* Direct Upload URL Footer Bar */}
+            <div
+              style={{
+                width: '100%',
+                borderTop: '1.5px solid #e2e8f0',
+                paddingTop: '14px',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: '13.5px',
+                fontWeight: 600,
+                color: '#475569',
+                wordBreak: 'break-all',
+              }}
+            >
+              {printStandeeType === 'wifi' ? localPortalUrl : permanentCustomerUrl}
+            </div>
+          </div>
         </div>
       </div>
     </div>
