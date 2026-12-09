@@ -1,15 +1,20 @@
 export const siteConfig = {
-  brandName: 'AuraPrint',
-  domain: 'https://auraprint.sayasurya15.workers.dev',
-  tagline: 'Instant zero-cable print hub. Print from anywhere in the shop.',
+  brandName: 'PurgePrint',
+  domain: 'https://purgeprint.com',
+  tagline: 'Instant zero-cable, auto-purging wireless counter print hub.',
   creator: {
-    name: 'AuraPrint Team',
+    name: 'PurgePrint Team',
     role: 'Core Engineering & Support',
-    email: 'support@auraprint.app',
+    email: 'support@purgeprint.com',
     githubUrl: 'https://github.com/sayasurya/AURA-PRINT',
     githubHandle: 'sayasurya',
-    instagramHandle: 'auraprint',
-    instagramUrl: 'https://instagram.com/auraprint',
+    instagramHandle: 'purgeprint',
+    instagramUrl: 'https://instagram.com/purgeprint',
+  },
+  support: {
+    whatsappUrl: 'mailto:support@purgeprint.com?subject=PurgePrint%20Shop%20Support',
+    email: 'support@purgeprint.com',
+    helpPath: '/help',
   },
   github: {
     repoOwner: 'sayasurya',

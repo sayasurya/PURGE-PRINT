@@ -294,7 +294,7 @@ export default function ToolsPage() {
       const origKb = Math.round(pdfImages.reduce((acc, i) => acc + i.size, 0) / 1024)
       const outKb = Math.round(pdfBlob.size / 1024)
       setLastPdfInfo({ origKb, outKb })
-      triggerDownload(pdfBlob, `AuraPrint_Document_${pdfImages.length}pages.pdf`)
+      triggerDownload(pdfBlob, `PurgePrint_Document_${pdfImages.length}pages.pdf`)
     } finally {
       setPdfBusy(false)
     }
@@ -302,7 +302,7 @@ export default function ToolsPage() {
 
   return (
     <SiteLayout activePath="/tools">
-      <section className="bg-[#EFE8DD] pt-10 pb-20">
+      <section className="bg-[#EFE8DD] pt-28 sm:pt-32 pb-20">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 pb-6 border-b border-[#76ABAE]/25">
             <div>

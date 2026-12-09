@@ -1,0 +1,17 @@
+{
+  "name": "PurgePrint — Instant Zero-Cable, Auto-Purging Print Hub",
+  "short_name": "PurgePrint",
+  "description": "Zero-cable, auto-purging wireless counter print hub for Xerox shops, print studios, and CSC centers.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EFE8DD",
+  "theme_color": "#FF5722",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

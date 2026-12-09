@@ -1,5 +1,5 @@
 {
-  "productName": "AuraPrint",
+  "productName": "PurgePrint",
   "version": "0.2.0",
   "identifier": "com.auraprint.app",
   "bundle": {
@@ -28,7 +28,7 @@
   "app": {
     "windows": [
       {
-        "title": "AuraPrint",
+        "title": "PurgePrint",
         "width": 800,
         "height": 700,
         "resizable": true,

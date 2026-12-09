@@ -1,19 +1,44 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
-import { auraApi, type ShopRecord, isShopLive } from './api/client'
+import {
+  CreditCard,
+  FileText,
+  Upload,
+  UploadCloud,
+  Camera,
+  SlidersHorizontal,
+  RotateCw,
+  Trash2,
+  Printer,
+  ShieldCheck,
+  RefreshCw,
+  Plus,
+  Layers,
+  X,
+  ArrowUpToLine,
+  AlignCenter,
+  Sparkles,
+  Image as ImageIcon,
+  Scissors,
+  CheckCircle2,
+} from 'lucide-react'
+import { purgeApi, type ShopRecord, isShopLive } from './api/client'
+import { QRCodeSVG } from 'qrcode.react'
+import { buildUpiPayUri } from './features/counter/counterHelpers'
 import { Point2D, detectCardCorners, warpPerspectiveTransform } from './lib/cardDetector'
 import { LogoLoader } from './components/LogoLoader'
+import { PurgePrintMark } from './components/PurgePrintMark'
 
 // -------------------------------------------------------------
 // Bilingual Localization (Professional English & Pure Hindi)
 // -------------------------------------------------------------
 const I18N = {
   en: {
-    portalTitle: 'AuraPrint Self-Service',
+    portalTitle: 'PurgePrint Self-Service',
     langLabel: 'हिन्दी',
     cloudBadge: 'Cloud Online',
     customerNameLabel: 'Customer Name',
     customerNameHint: '(Auto-filled, tap to change)',
-    randomizeName: '🎲 Randomize',
+    randomizeName: 'Randomize',
     customerPlaceholder: 'e.g. Rahul Sharma',
     tabCard: 'Aadhaar / PAN (CR80)',
     tabDoc: 'Document / Photos',
@@ -35,7 +60,7 @@ const I18N = {
     frontHint: 'Tap to upload',
     backTitle: 'Back Side',
     backHint: 'Tap to upload',
-    cropBtn: '✂️ Crop',
+    cropBtn: 'Crop',
     a4PreviewTitle: 'A4 Xerox Sheet Preview',
     a4PreviewSub: 'Standard CR80 Layout',
     a4LayoutDesc: 'Both Front & Back cards are automatically aligned in the upper half of A4 page.',
@@ -53,10 +78,10 @@ const I18N = {
     colorModeLabel: 'Print Color',
     btnBw: 'B&W',
     btnColor: 'Color',
-    submitBtn: '🚀 Send to Printer',
+    submitBtn: 'Send to Printer',
     submitting: 'Submitting Job…',
     uploadingFile: 'Uploading to Cloud…',
-    privacyFooter: '🔒 Files are automatically deleted from server memory immediately after printing.',
+    privacyFooter: 'Files are automatically deleted after your selected expiry time.',
     successTitle: 'Print Job Submitted Successfully!',
     successSub: 'Your document has been sent directly to the counter printer.',
     resCustomerLabel: 'Customer:',
@@ -65,11 +90,11 @@ const I18N = {
     resStatusVal: 'Waiting for Counter Print',
     resShopLabel: 'Shop:',
     printAnotherBtn: '+ Print Another Document',
-    cropHeader: '📐 Adobe Corner Crop & Straighten',
-    cropAutoBtn: '🎯 Auto Detect',
-    cropResetBtn: '🔄 Reset',
-    cropApplyBtn: '✓ Crop & Apply',
-    btnChange: '🔄 Change',
+    cropHeader: 'Adobe Corner Crop & Straighten',
+    cropAutoBtn: 'Auto Detect',
+    cropResetBtn: 'Reset',
+    cropApplyBtn: 'Crop & Apply',
+    btnChange: 'Change',
     frontCardPlaceholder: 'Front (Top)',
     backCardPlaceholder: 'Back (Bottom)',
     alertEnterName: 'Please enter your name.',
@@ -78,12 +103,12 @@ const I18N = {
     alertUploadFail: 'Print upload failed. Please try again.',
   },
   hi: {
-    portalTitle: 'AuraPrint सेल्फ़-सर्विस',
+    portalTitle: 'PurgePrint सेल्फ़-सर्विस',
     langLabel: 'English',
     cloudBadge: 'क्लाउड ऑनलाइन',
     customerNameLabel: 'ग्राहक का नाम',
     customerNameHint: '(स्वतः भरा गया, बदलने के लिए टैप करें)',
-    randomizeName: '🎲 नया नाम',
+    randomizeName: 'नया नाम',
     customerPlaceholder: 'जैसे: राहुल शर्मा',
     tabCard: 'आधार / पैन कार्ड (CR80)',
     tabDoc: 'दस्तावेज़ / फ़ोटो',
@@ -105,7 +130,7 @@ const I18N = {
     frontHint: 'फ़ोटो अपलोड करें',
     backTitle: 'पीछे का भाग (Back)',
     backHint: 'फ़ोटो अपलोड करें',
-    cropBtn: '✂️ क्रॉप करें',
+    cropBtn: 'क्रॉप करें',
     a4PreviewTitle: 'A4 जेरॉक्स शीट प्रीव्यू',
     a4PreviewSub: 'मानक CR80 लेआउट',
     a4LayoutDesc: 'सामने और पीछे के दोनों भाग A4 शीट के ऊपरी हिस्से में स्वचालित रूप से व्यवस्थित हैं।',
@@ -123,10 +148,10 @@ const I18N = {
     colorModeLabel: 'प्रिंट का प्रकार',
     btnBw: 'ब्लैक & व्हाइट',
     btnColor: 'रंगीन (Color)',
-    submitBtn: '🚀 प्रिंट के लिए भेजें',
+    submitBtn: 'प्रिंट के लिए भेजें',
     submitting: 'भेजा जा रहा है…',
     uploadingFile: 'क्लाउड पर अपलोड हो रहा है…',
-    privacyFooter: '🔒 प्रिंट होते ही फ़ाइल सिस्टम से स्वतः हमेशा के लिए हटा दी जाती है।',
+    privacyFooter: 'आपकी चुनी हुई समय-सीमा के बाद फ़ाइल स्वतः हटा दी जाती है।',
     successTitle: 'प्रिंट सफलतापूर्वक भेजा गया!',
     successSub: 'आपका दस्तावेज़ सीधे काउंटर प्रिंटर को भेज दिया गया है।',
     resCustomerLabel: 'ग्राहक:',
@@ -135,11 +160,11 @@ const I18N = {
     resStatusVal: 'काउंटर प्रिंट की प्रतीक्षा में',
     resShopLabel: 'दुकान:',
     printAnotherBtn: '+ दूसरा दस्तावेज़ प्रिंट करें',
-    cropHeader: '📐 कॉर्नर क्रॉप और सीधा करें',
-    cropAutoBtn: '🎯 स्वतः पहचान',
-    cropResetBtn: '🔄 रीसेट',
-    cropApplyBtn: '✓ क्रॉप लागू करें',
-    btnChange: '🔄 बदलें',
+    cropHeader: 'कॉर्नर क्रॉप और सीधा करें',
+    cropAutoBtn: 'स्वतः पहचान',
+    cropResetBtn: 'रीसेट',
+    cropApplyBtn: 'क्रॉप लागू करें',
+    btnChange: 'बदलें',
     frontCardPlaceholder: 'सामने (ऊपर)',
     backCardPlaceholder: 'पीछे (नीचे)',
     alertEnterName: 'कृपया अपना नाम दर्ज करें।',
@@ -249,6 +274,7 @@ export default function CustomerUploadPortal() {
   const [shopDetails, setShopDetails] = useState<ShopRecord | null>(null)
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true)
   const [isShopOnline, setIsShopOnline] = useState<boolean>(true)
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(false)
   const [clientSessionId] = useState<string>(() => {
     try {
       const existing = localStorage.getItem('nearby_client_session_id')
@@ -279,6 +305,33 @@ export default function CustomerUploadPortal() {
       resolved = ''
     }
 
+    let demoMode = false
+    try {
+      const search = new URLSearchParams(window.location.search)
+      demoMode =
+        resolved === 'demo' ||
+        search.get('demo') === '1' ||
+        search.has('preview-portal') ||
+        search.has('preview-upload') ||
+        window.location.href.toLowerCase().includes('preview-portal') ||
+        window.location.href.toLowerCase().includes('preview-upload')
+    } catch {
+      demoMode = false
+    }
+
+    if (demoMode) {
+      setIsDemoMode(true)
+      setShopId('demo')
+      setShopDetails({
+        shop_id: 'demo',
+        shop_name: 'PurgePrint Demo Counter',
+        owner_name: 'Interactive Demo',
+      })
+      setIsShopOnline(true)
+      setIsInitialLoading(false)
+      return
+    }
+
     if (!resolved) {
       resolved = localStorage.getItem('nearby_last_visited_shop') || 'default_studio'
     }
@@ -288,7 +341,7 @@ export default function CustomerUploadPortal() {
     // Load shop details and check 90-second heartbeat from Cloudflare D1
     const fetchShop = async (isFirst = false) => {
       try {
-        const { shop, is_live } = await auraApi.getShopStatus(resolved)
+        const { shop, is_live } = await purgeApi.getShopStatus(resolved)
 
         if (shop) {
           setShopDetails(shop)
@@ -305,9 +358,7 @@ export default function CustomerUploadPortal() {
         // Fallback default
       } finally {
         if (isFirst) {
-          const elapsed = Date.now() - startTime
-          const remaining = Math.max(0, 650 - elapsed)
-          setTimeout(() => setIsInitialLoading(false), remaining)
+          setIsInitialLoading(false)
         }
       }
     }
@@ -334,6 +385,11 @@ export default function CustomerUploadPortal() {
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait')
   const [docSides, setDocSides] = useState<'single' | 'double'>('single')
   const [copies, setCopies] = useState<number>(1)
+  const [nup, setNup] = useState<1 | 2 | 4 | 6 | 9>(1)
+  const [fitMode, setFitMode] = useState<'fit' | 'fill'>('fit')
+  const [batchImages, setBatchImages] = useState<Array<{ id: string; file: File; url: string; rotation: number; filter: 'original' | 'bw' | 'color' }>>([])
+  const [retentionMinutes, setRetentionMinutes] = useState<number>(30)
+  const [isCustomRetention, setIsCustomRetention] = useState<boolean>(false)
   const [colorMode, setColorMode] = useState<'bw' | 'color'>('bw')
   const [docFilter, setDocFilter] = useState<'bw' | 'color' | 'original'>('bw')
 
@@ -1240,20 +1296,97 @@ export default function CustomerUploadPortal() {
     }
 
     try {
-      // 0A. Check Shop Online Heartbeat
+      if (isDemoMode) {
+        setSubmitProgress(60)
+        await new Promise(resolve => setTimeout(resolve, 350))
+        setSubmitProgress(100)
+        const printDetailsStr = `${copies} ${copies > 1 ? 'Copies' : 'Copy'} · ${colorMode === 'bw' ? 'B&W' : 'Color'} · ${paperSize} (${orientation})${isCard ? ' · CR80 ' + cardLayout : ' · ' + (docSides === 'single' ? '1-Sided' : 'Duplex')}`
+        setSuccessJob({
+          customer: trimmedName,
+          details: printDetailsStr,
+          shop: shopDetails?.shop_name || 'PurgePrint Demo Counter',
+        })
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        return
+      }
+
       // 0A. Check Shop Online Heartbeat via Cloudflare API
-      const statusRes = await auraApi.getShopStatus(shopId)
+      const statusRes = await purgeApi.getShopStatus(shopId)
       if (statusRes.ok && !statusRes.is_live) {
         setIsShopOnline(false)
-        alert('Shop Counter is currently Offline. Please ask the shopkeeper to open AuraPrint.')
+        alert('Shop Counter is currently Offline. Please ask the shopkeeper to open PurgePrint.')
         setIsSubmitting(false)
         return
       }
 
       setSubmitProgress(50)
-      const cleanFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_')
+      let cleanFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_')
       const printDetailsStr = `${copies} ${copies > 1 ? 'Copies' : 'Copy'} · ${colorMode === 'bw' ? 'B&W' : 'Color'} · ${paperSize} (${orientation})${isCard ? ' · CR80 ' + cardLayout : ' · ' + (docSides === 'single' ? '1-Sided' : 'Duplex')}`
       const formattedCustomer = `${trimmedName} [${printDetailsStr}]`
+
+      // If customer uploaded multiple images in batch mode, compose them onto an A4 canvas with their exact layout/rotation/filter
+      if (mode === 'doc' && batchImages.length > 0) {
+        const a4W = 1240
+        const a4H = 1754
+        const cols = nup === 4 || nup === 6 ? 2 : nup === 9 ? 3 : 1
+        const rows = nup === 2 || nup === 4 ? 2 : nup === 6 || nup === 9 ? 3 : 1
+        const pad = 28
+        const gap = 16
+        const cellW = (a4W - pad * 2 - gap * (cols - 1)) / cols
+        const cellH = (a4H - pad * 2 - gap * (rows - 1)) / rows
+
+        const canvas = document.createElement('canvas')
+        canvas.width = a4W
+        canvas.height = a4H
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, a4W, a4H)
+
+        const loadImg = (src: string) =>
+          new Promise<HTMLImageElement>((resolve, reject) => {
+            const im = new Image()
+            im.onload = () => resolve(im)
+            im.onerror = reject
+            im.src = src
+          })
+
+        for (let i = 0; i < Math.min(batchImages.length, nup); i++) {
+          const item = batchImages[i]
+          const im = await loadImg(item.url)
+          const col = i % cols
+          const row = Math.floor(i / cols)
+          const x = pad + col * (cellW + gap)
+          const y = pad + row * (cellH + gap)
+
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(x, y, cellW, cellH)
+          ctx.clip()
+
+          if (item.filter === 'bw') {
+            ctx.filter = 'grayscale(100%) contrast(1.25)'
+          } else if (item.filter === 'color') {
+            ctx.filter = 'contrast(1.1) saturate(1.15)'
+          }
+
+          ctx.translate(x + cellW / 2, y + cellH / 2)
+          ctx.rotate((item.rotation * Math.PI) / 180)
+          const rotated = item.rotation % 180 !== 0
+          const boxW = rotated ? cellH : cellW
+          const boxH = rotated ? cellW : cellH
+          const scale =
+            fitMode === 'fill'
+              ? Math.max(boxW / im.width, boxH / im.height)
+              : Math.min(boxW / im.width, boxH / im.height)
+          const drawW = im.width * scale
+          const drawH = im.height * scale
+          ctx.drawImage(im, -drawW / 2, -drawH / 2, drawW, drawH)
+          ctx.restore()
+        }
+
+        payloadBlob = await new Promise<Blob>(resolve => canvas.toBlob(b => resolve(b!), 'image/png'))
+        cleanFileName = `batch_${nup}up_${Date.now()}.png`
+      }
 
       // 1. Prepare Multipart Form Data for Cloudflare Worker & R2 Bucket
       const formData = new FormData()
@@ -1270,11 +1403,14 @@ export default function CustomerUploadPortal() {
       formData.append('card_layout', cardLayout)
       formData.append('total_price', String(totalPages * copies * (colorMode === 'color' ? 10 : 2)))
       formData.append('client_session_id', clientSessionId)
+      formData.append('nup', String(nup))
+      formData.append('fit_mode', fitMode)
+      formData.append('retention_minutes', String(Math.min(720, Math.max(5, retentionMinutes || 30))))
 
       setSubmitProgress(80)
 
       // 2. Upload to Cloudflare Worker (D1 + R2)
-      await auraApi.uploadJob(formData)
+      await purgeApi.uploadJob(formData)
 
       setSubmitProgress(100)
       setSuccessJob({
@@ -1311,17 +1447,16 @@ export default function CustomerUploadPortal() {
   }
 
   return (
-    <div className="min-h-screen bg-[#222831] text-[#EFE8DD] font-sans antialiased pb-12 selection:bg-[#FF5722] selection:text-white">
+    <div className="min-h-screen bg-[#F5F0E6] text-slate-900 font-sans antialiased pb-12 selection:bg-[#FF5722] selection:text-white">
       {/* Top Header */}
-      <header className="bg-[#303841] border-b border-[#76ABAE]/20 sticky top-0 z-30 px-4 py-3 flex items-center justify-between shadow-sm">
+      <header className="sticky top-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-[1440px] rounded-full border border-[#E4DCCE] bg-[#F5F0E6]/75 backdrop-blur-xl shadow-lg px-5 sm:px-6 py-2.5 flex items-center justify-between text-slate-900">
         <div className="flex items-center gap-2.5">
-          <img src="/logo.png" alt="AuraPrint" className="w-8 h-8 rounded-lg shadow-sm object-contain bg-white p-0.5" />
+          <div className="w-8 h-8 rounded-lg shadow-sm bg-white p-1 flex items-center justify-center">
+            <PurgePrintMark className="w-full h-full text-[#303841]" />
+          </div>
           <div>
-            <div className="font-bold text-sm leading-tight text-white flex items-center gap-1.5">
+            <div style={{ color: '#21252B' }} className="font-bold text-sm leading-tight flex items-center gap-1.5">
               <span>{t.portalTitle}</span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-[#FF5722]/20 text-[#FF5722] border border-[#FF5722]/40 uppercase tracking-wider">
-                BETA
-              </span>
             </div>
             {shopDetails && (
               <div className="text-[11px] text-[#76ABAE] font-semibold leading-none mt-0.5">
@@ -1332,26 +1467,10 @@ export default function CustomerUploadPortal() {
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Language Switcher */}
-          <button
-            type="button"
-            onClick={toggleLanguage}
-            className="bg-[#222831] border border-[#76ABAE]/30 text-[#EFE8DD] hover:border-[#FF5722] px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-colors"
-          >
-            🌐 <span>{t.langLabel}</span>
-          </button>
-
-          {/* Cloud Online / Offline Badge */}
-          {isShopOnline ? (
-            <div className="bg-[#76ABAE]/15 border border-[#76ABAE]/40 text-[#76ABAE] text-xs font-bold px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-[#76ABAE] animate-pulse" />
-              <span>{t.cloudBadge}</span>
-            </div>
-          ) : (
-            <div className="bg-red-500/15 border border-red-500/30 text-red-400 text-xs font-bold px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-red-500" />
-              <span>Counter Offline</span>
-            </div>
+          {!isShopOnline && (
+            <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-red-50 text-red-600 border border-red-200">
+              Counter Offline
+            </span>
           )}
         </div>
       </header>
@@ -1359,81 +1478,48 @@ export default function CustomerUploadPortal() {
       {/* Main Container */}
       <div className="max-w-[520px] mx-auto px-4 mt-4">
         {!isShopOnline ? (
-          <div className="bg-[#303841] border border-red-500/40 rounded-2xl p-6 sm:p-8 shadow-xl text-center flex flex-col items-center gap-4">
+          <div className="bg-white border border-red-200 rounded-2xl p-6 sm:p-8 shadow-sm text-center flex flex-col items-center gap-4">
             <div className="w-14 h-14 rounded-full bg-red-500/15 border border-red-500/30 flex items-center justify-center text-2xl">
-              🔒
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
             </div>
-            <h2 className="text-lg font-bold text-white">Counter Offline</h2>
-            <p className="text-sm text-[#EFE8DD]/80 leading-relaxed">
-              Shop Counter is currently Offline. Please ask the shopkeeper to open AuraPrint.
+            <h2 className="text-lg font-bold text-slate-900">Counter Offline</h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Shop Counter is currently Offline. Please ask the shopkeeper to open PurgePrint.
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-2 px-5 py-2.5 rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white text-xs font-bold transition-colors"
+              className="mt-2 px-5 py-2.5 rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5722] focus-visible:ring-offset-2"
             >
               🔄 Check Again
             </button>
           </div>
         ) : !successJob ? (
-          <div className="bg-[#303841] border border-[#76ABAE]/25 rounded-2xl p-4 sm:p-5 shadow-xl">
-            {/* Customer Name */}
-            <div className="mb-4">
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-semibold text-slate-200">
-                  {t.customerNameLabel}{' '}
-                  <span className="text-slate-400 font-normal">{t.customerNameHint}</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const randomNum = Math.floor(1000 + Math.random() * 9000)
-                    const newName = `Customer #${randomNum}`
-                    setCustomerName(newName)
-                    try { localStorage.setItem('nearby_customer_name', newName) } catch {}
-                  }}
-                  className="text-[10px] text-blue-400 hover:text-blue-300 font-medium transition-colors"
-                >
-                  {t.randomizeName}
-                </button>
-              </div>
-              <input
-                type="text"
-                value={customerName}
-                onChange={e => {
-                  setCustomerName(e.target.value)
-                  try { localStorage.setItem('nearby_customer_name', e.target.value) } catch {}
-                }}
-                placeholder={t.customerPlaceholder}
-                className="w-full px-3.5 py-2.5 bg-transparent border border-[#1e293b] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 rounded-xl text-sm text-white placeholder-slate-500 outline-none transition-all"
-                required
-              />
-            </div>
-
+          <div className="bg-[#FAF7F0] border border-[#E4DCCE] rounded-2xl p-4 sm:p-5 shadow-sm">
             {/* Mode Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 bg-[#090d16] p-1 rounded-xl border border-[#1e293b] mb-4">
+            <div className="grid grid-cols-2 gap-1.5 bg-[#EFE9DC] p-1 rounded-xl border border-[#E4DCCE] mb-4">
               <button
                 type="button"
                 onClick={() => setMode('card')}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5722] ${
                   mode === 'card'
-                    ? 'bg-[#131b2e] text-blue-400 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#FAF7F0] text-[#FF5722] shadow-sm border border-[#E4DCCE]'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span>🪪</span>
+                <CreditCard className="w-4 h-4" />
                 <span>{t.tabCard}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMode('doc')}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5722] ${
                   mode === 'doc'
-                    ? 'bg-[#131b2e] text-blue-400 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#FAF7F0] text-[#FF5722] shadow-sm border border-[#E4DCCE]'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span>📄</span>
+                <FileText className="w-4 h-4" />
                 <span>{t.tabDoc}</span>
               </button>
             </div>
@@ -1442,49 +1528,50 @@ export default function CustomerUploadPortal() {
             {mode === 'card' && (
               <div>
                 {/* Card Print Layout */}
-                <div className="mb-4">
-                  <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <div className="mb-6">
+                  <label className="block text-[13px] font-semibold text-slate-800 mb-3">
                     {t.cardLayoutLabel}
                   </label>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
                     <button
                       type="button"
                       onClick={() => setCardLayout('both')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         cardLayout === 'both'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80'
+                          : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                       }`}
                     >
-                      🪪 {t.layoutBoth}
+                      {t.layoutBoth}
                     </button>
                     <button
                       type="button"
                       onClick={() => setCardLayout('front_only')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         cardLayout === 'front_only'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80'
+                          : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                       }`}
                     >
-                      📄 {t.layoutFront}
+                      {t.layoutFront}
                     </button>
                     <button
                       type="button"
                       onClick={() => setCardLayout('back_only')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         cardLayout === 'back_only'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80'
+                          : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                       }`}
                     >
-                      📑 {t.layoutBack}
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>{t.layoutBack}</span>
                     </button>
                   </div>
                 </div>
 
                 {/* Card Upload Grid */}
-                <div className={`grid gap-3 mb-4 ${cardLayout === 'both' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                <div className={`grid gap-3 mb-6 ${cardLayout === 'both' ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   {/* Front Card */}
                   {(cardLayout === 'both' || cardLayout === 'front_only') && (
                     <div
@@ -1493,7 +1580,7 @@ export default function CustomerUploadPortal() {
                           frontInputRef.current.click()
                         }
                       }}
-                      className="border-2 border-dashed border-[#1e293b] hover:border-blue-500 rounded-xl aspect-[1.586] flex flex-col items-center justify-center relative bg-[#090d16] overflow-hidden cursor-pointer transition-colors"
+                      className="border-[1.5px] border-dashed border-slate-300 hover:border-blue-600 hover:bg-blue-50/50 rounded-xl aspect-[1.586] flex flex-col items-center justify-center relative bg-slate-50 overflow-hidden cursor-pointer transition-colors"
                     >
                       <input
                         ref={frontInputRef}
@@ -1503,10 +1590,12 @@ export default function CustomerUploadPortal() {
                         className="hidden"
                       />
                       {!frontProcessed ? (
-                        <div className="text-center p-2">
-                          <div className="text-2xl">📸</div>
-                          <div className="text-xs font-semibold text-slate-200 mt-1">{t.frontTitle}</div>
-                          <div className="text-[10px] text-slate-500">{t.frontHint}</div>
+                        <div className="text-center p-3 flex flex-col items-center">
+                          <div className="w-9 h-9 rounded-full bg-slate-200/80 text-slate-600 flex items-center justify-center mb-2">
+                            <UploadCloud className="w-4 h-4" />
+                          </div>
+                          <div className="text-xs font-semibold text-slate-900">{t.frontTitle}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">{t.frontHint}</div>
                         </div>
                       ) : (
                         <>
@@ -1557,7 +1646,7 @@ export default function CustomerUploadPortal() {
                           backInputRef.current.click()
                         }
                       }}
-                      className="border-2 border-dashed border-[#76ABAE]/40 hover:border-[#FF5722] rounded-xl aspect-[1.586] flex flex-col items-center justify-center relative bg-[#222831] overflow-hidden cursor-pointer transition-colors"
+                      className="border-[1.5px] border-dashed border-slate-300 hover:border-blue-600 hover:bg-blue-50/50 rounded-xl aspect-[1.586] flex flex-col items-center justify-center relative bg-slate-50 overflow-hidden cursor-pointer transition-colors"
                     >
                       <input
                         ref={backInputRef}
@@ -1567,10 +1656,12 @@ export default function CustomerUploadPortal() {
                         className="hidden"
                       />
                       {!backProcessed ? (
-                        <div className="text-center p-2">
-                          <div className="text-2xl">📸</div>
-                          <div className="text-xs font-semibold text-slate-200 mt-1">{t.backTitle}</div>
-                          <div className="text-[10px] text-slate-500">{t.backHint}</div>
+                        <div className="text-center p-3 flex flex-col items-center">
+                          <div className="w-9 h-9 rounded-full bg-[#EFE9DC] text-slate-600 flex items-center justify-center mb-2">
+                            <UploadCloud className="w-4 h-4" />
+                          </div>
+                          <div className="text-xs font-semibold text-slate-900">{t.backTitle}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">{t.backHint}</div>
                         </div>
                       ) : (
                         <>
@@ -1615,40 +1706,42 @@ export default function CustomerUploadPortal() {
                 </div>
 
                 {/* Xerox Page Placement */}
-                <div className="mb-4">
-                  <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <div className="mb-6">
+                  <label className="block text-[13px] font-semibold text-slate-800 mb-3">
                     {t.placementLabel}
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-1.5 bg-[#EFE9DC] p-1 rounded-xl border border-[#E4DCCE]">
                     <button
                       type="button"
                       onClick={() => setPlacement('top')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         placement === 'top'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-[#FAF7F0] text-blue-600 shadow-sm border border-[#E4DCCE]'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      ⬆️ {t.placeTop}
+                      <ArrowUpToLine className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.placeTop}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setPlacement('center')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         placement === 'center'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-[#FAF7F0] text-blue-600 shadow-sm border border-[#E4DCCE]'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      🎯 {t.placeCenter}
+                      <AlignCenter className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.placeCenter}</span>
                     </button>
                   </div>
                 </div>
 
                 {/* A4 Xerox Sheet Preview Box */}
-                <div className="bg-[#090d16] border border-[#1e293b] rounded-xl p-3 mb-4">
+                <div className="bg-[#EFE9DC] border border-[#E4DCCE] rounded-xl p-3 mb-6">
                   <div className="flex items-center justify-between text-xs font-semibold mb-2">
-                    <span className="text-slate-300">
+                    <span className="text-slate-800">
                 {paperSize === 'A4'
                   ? t.a4PreviewTitle
                   : `${paperSize === '4x6' ? '4×6 Photo' : 'Legal (8.5×14")'} ${lang === 'hi' ? 'शीट प्रीव्यू' : 'Sheet Preview'}`}
@@ -1676,33 +1769,57 @@ export default function CustomerUploadPortal() {
                 {!selectedDocFile ? (
                   <div
                     onClick={() => docInputRef.current?.click()}
-                    className="border-2 border-dashed border-[#1e293b] hover:border-blue-500 rounded-xl p-7 text-center bg-[#090d16] cursor-pointer mb-4 transition-colors"
+                    className="border-2 border-dashed border-slate-300 hover:border-[#FF5722] rounded-xl p-7 text-center bg-white cursor-pointer mb-4 transition-colors shadow-sm"
                   >
                     <input
                       ref={docInputRef}
                       type="file"
+                      multiple
                       accept=".pdf,image/png,image/jpeg,image/webp"
-                      onChange={handleDocFile}
+                      onChange={e => {
+                        const files = Array.from(e.target.files || [])
+                        if (files.length === 1 && files[0].type === 'application/pdf') {
+                          handleDocFile(e)
+                          return
+                        }
+                        const imgs = files.filter(f => f.type.startsWith('image/'))
+                        if (imgs.length > 0) {
+                          setBatchImages(prev => [
+                            ...prev,
+                            ...imgs.map(f => ({
+                              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                              file: f,
+                              url: URL.createObjectURL(f),
+                              rotation: 0,
+                              filter: 'original' as const,
+                            })),
+                          ])
+                        }
+                        if (files.length > 0 && !selectedDocFile) {
+                          handleDocFile(e)
+                        }
+                      }}
                       className="hidden"
                     />
-                    <div className="text-3xl mb-1">📁</div>
-                    <div className="text-sm font-semibold text-slate-200">{t.uploadDocTitle}</div>
-                    <div className="text-xs text-slate-500 mt-0.5">{t.uploadDocSub}</div>
+                    <Upload className="w-7 h-7 text-[#FF5722] mx-auto mb-2" />
+                    <div className="text-sm font-semibold text-slate-900">{t.uploadDocTitle}</div>
+                    <div className="text-xs text-slate-500 mt-0.5">{t.uploadDocSub} • Multi-image supported</div>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between p-3 bg-[#090d16] border border-[#1e293b] rounded-xl mb-4">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {docPreviewUrl ? (
-                        <img
-                          src={docPreviewUrl}
-                          alt="Doc"
-                          className="w-12 h-12 object-cover rounded-lg border border-[#1e293b]"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-lg bg-blue-600/10 border border-blue-500/20 flex items-center justify-center text-xl text-blue-400 font-bold">
-                          📄
-                        </div>
-                      )}
+                  <div className="flex flex-col gap-3 mb-4">
+                    <div className="flex items-center justify-between p-3 bg-white border border-slate-200 rounded-xl shadow-sm">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {docPreviewUrl ? (
+                          <img
+                            src={docPreviewUrl}
+                            alt="Doc"
+                            className="w-12 h-12 object-cover rounded-lg border border-slate-200"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-[#FF5722]/10 border border-[#FF5722]/20 flex items-center justify-center text-[#FF5722]">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                        )}
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-200 truncate max-w-[190px]">
                           {selectedDocFile.name}
@@ -1731,12 +1848,144 @@ export default function CustomerUploadPortal() {
                           if (docPdfUrl) URL.revokeObjectURL(docPdfUrl)
                           setDocPdfUrl('')
                           setDocPdfPages(1)
+                          setBatchImages([])
                         }}
-                        className="bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 px-2 py-1 rounded-lg text-xs font-bold"
+                        className="bg-red-500/15 hover:bg-red-500/25 text-red-500 border border-red-500/30 px-2 py-1 rounded-lg text-xs font-bold"
                       >
-                        ✕
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                  </div>
+
+                  {/* Batch Image Strip + Add More + Live A4 Sheet Preview */}
+                  {batchImages.length > 0 && (
+                    <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-sm flex flex-col gap-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-[#FF5722]" />
+                          Uploaded Images ({batchImages.length})
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-xs font-semibold text-[#FF5722] hover:underline cursor-pointer">
+                          <Plus className="w-3.5 h-3.5" /> Add More
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={e => {
+                              const imgs = Array.from(e.target.files || []).filter(f => f.type.startsWith('image/'))
+                              if (imgs.length > 0) {
+                                setBatchImages(prev => [
+                                  ...prev,
+                                  ...imgs.map(f => ({
+                                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                                    file: f,
+                                    url: URL.createObjectURL(f),
+                                    rotation: 0,
+                                    filter: 'original' as const,
+                                  })),
+                                ])
+                              }
+                              e.target.value = ''
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {batchImages.map((item, idx) => (
+                          <div key={item.id} className="shrink-0 w-24 bg-slate-50 border border-slate-200 rounded-lg p-1.5 flex flex-col gap-1">
+                            <div className="relative h-16 bg-white rounded overflow-hidden flex items-center justify-center border border-slate-200">
+                              <img
+                                src={item.url}
+                                alt={item.file.name}
+                                style={{
+                                  transform: `rotate(${item.rotation}deg)`,
+                                  filter: item.filter === 'bw' ? 'grayscale(100%) contrast(1.25)' : item.filter === 'color' ? 'contrast(1.1) saturate(1.15)' : 'none',
+                                }}
+                                className="w-full h-full object-contain"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setBatchImages(prev => prev.filter(x => x.id !== item.id))}
+                                className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center"
+                                title="Remove"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setBatchImages(prev => prev.map(x => (x.id === item.id ? { ...x, rotation: (x.rotation + 90) % 360 } : x)))}
+                                className="p-1 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-700"
+                                title="Rotate 90°"
+                              >
+                                <RotateCw className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBatchImages(prev =>
+                                    prev.map(x =>
+                                      x.id === item.id
+                                        ? { ...x, filter: x.filter === 'original' ? 'bw' : x.filter === 'bw' ? 'color' : 'original' }
+                                        : x
+                                    )
+                                  )
+                                }
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700"
+                              >
+                                {item.filter === 'bw' ? 'B&W' : item.filter === 'color' ? 'Clean' : 'Orig'}
+                              </button>
+                              <span className="text-[10px] font-mono text-slate-400">#{idx + 1}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Live A4 Sheet Preview */}
+                      <div className="bg-slate-100 border border-slate-200 rounded-xl p-3 flex flex-col items-center gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          Live A4 Sheet Preview ({Math.ceil(batchImages.length / nup)} {Math.ceil(batchImages.length / nup) === 1 ? 'sheet' : 'sheets'})
+                        </span>
+                        <div
+                          className={`bg-white border border-slate-300 shadow-sm rounded-lg p-2 w-44 aspect-[210/297] grid gap-1.5 ${
+                            nup === 2
+                              ? 'grid-cols-1 grid-rows-2'
+                              : nup === 4
+                              ? 'grid-cols-2 grid-rows-2'
+                              : nup === 6
+                              ? 'grid-cols-2 grid-rows-3'
+                              : nup === 9
+                              ? 'grid-cols-3 grid-rows-3'
+                              : 'grid-cols-1 grid-rows-1'
+                          }`}
+                        >
+                          {Array.from({ length: nup }).map((_, slotIdx) => {
+                            const imgItem = batchImages[slotIdx]
+                            return (
+                              <div key={slotIdx} className="w-full h-full border border-dashed border-slate-200 rounded overflow-hidden flex items-center justify-center bg-slate-50">
+                                {imgItem ? (
+                                  <img
+                                    src={imgItem.url}
+                                    alt={`Slot ${slotIdx + 1}`}
+                                    style={{
+                                      transform: `rotate(${imgItem.rotation}deg)`,
+                                      filter: imgItem.filter === 'bw' ? 'grayscale(100%) contrast(1.25)' : imgItem.filter === 'color' ? 'contrast(1.1) saturate(1.15)' : 'none',
+                                    }}
+                                    className={`w-full h-full ${fitMode === 'fill' ? 'object-cover' : 'object-contain'}`}
+                                  />
+                                ) : (
+                                  <span className="text-[9px] font-mono text-slate-400">Slot {slotIdx + 1}</span>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   </div>
                 )}
 
@@ -1762,32 +2011,33 @@ export default function CustomerUploadPortal() {
                 )}
 
                 {/* Print Sides (Duplex) */}
-                <div className="mb-4">
-                  <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <div className="mb-6">
+                  <label className="block text-[13px] font-semibold text-slate-800 mb-3">
                     {t.docSidesLabel}
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
                     <button
                       type="button"
                       onClick={() => setDocSides('single')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         docSides === 'single'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80'
+                          : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                       }`}
                     >
-                      📄 {t.sideSingle}
+                      {t.sideSingle}
                     </button>
                     <button
                       type="button"
                       onClick={() => setDocSides('double')}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         docSides === 'double'
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                          : 'border-[#1e293b] bg-[#090d16] text-slate-400 hover:border-slate-700'
+                          ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80'
+                          : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                       }`}
                     >
-                      📑 {t.sideDouble}
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>{t.sideDouble}</span>
                     </button>
                   </div>
                 </div>
@@ -1795,61 +2045,94 @@ export default function CustomerUploadPortal() {
             )}
 
             {/* Adobe Scan Enhancement Filter */}
-            <div className="bg-[#090d16] border border-[#1e293b] rounded-xl p-3 mb-4">
-              <div className="flex items-center justify-between text-xs font-semibold mb-2">
-                <span className="text-slate-300">{t.filterLabel}</span>
-                <span className="text-blue-400">{t.filterSub}</span>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-6">
+              <div className="flex items-center justify-between text-xs font-semibold mb-2.5">
+                <span className="text-slate-800">{t.filterLabel}</span>
+                <span className="text-blue-600 text-[11px]">{t.filterSub}</span>
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
                 <button
                   type="button"
                   onClick={() => setDocFilter('bw')}
-                  className={`py-2 px-1 rounded-lg border text-center transition-all ${
+                  className={`py-2 px-1.5 rounded-lg text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     docFilter === 'bw'
-                      ? 'border-blue-500 bg-blue-500/10 text-blue-400 font-semibold'
-                      : 'border-[#1e293b] bg-[#131b2e] text-slate-400'
+                      ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80 font-semibold'
+                      : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                   }`}
                 >
-                  <div className="text-xs">✨ {t.filterBwTitle}</div>
-                  <div className="text-[10px] text-slate-500 font-normal">{t.filterBwSub}</div>
+                  <div className="text-xs flex items-center justify-center gap-1"><SlidersHorizontal className="w-3.5 h-3.5" /> {t.filterBwTitle}</div>
+                  <div className="text-[10px] text-slate-500 font-normal mt-0.5">{t.filterBwSub}</div>
                 </button>
                 <button
                   type="button"
                   onClick={() => setDocFilter('color')}
-                  className={`py-2 px-1 rounded-lg border text-center transition-all ${
+                  className={`py-2 px-1.5 rounded-lg text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     docFilter === 'color'
-                      ? 'border-blue-500 bg-blue-500/10 text-blue-400 font-semibold'
-                      : 'border-[#1e293b] bg-[#131b2e] text-slate-400'
+                      ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80 font-semibold'
+                      : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                   }`}
                 >
-                  <div className="text-xs">🎨 {t.filterColorTitle}</div>
-                  <div className="text-[10px] text-slate-500 font-normal">{t.filterColorSub}</div>
+                  <div className="text-xs flex items-center justify-center gap-1"><Sparkles className="w-3.5 h-3.5" /> {t.filterColorTitle}</div>
+                  <div className="text-[10px] text-slate-500 font-normal mt-0.5">{t.filterColorSub}</div>
                 </button>
                 <button
                   type="button"
                   onClick={() => setDocFilter('original')}
-                  className={`py-2 px-1 rounded-lg border text-center transition-all ${
+                  className={`py-2 px-1.5 rounded-lg text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     docFilter === 'original'
-                      ? 'border-blue-500 bg-blue-500/10 text-blue-400 font-semibold'
-                      : 'border-[#1e293b] bg-[#131b2e] text-slate-400'
+                      ? 'bg-white text-blue-600 shadow-sm border border-blue-200/80 font-semibold'
+                      : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                   }`}
                 >
-                  <div className="text-xs">📷 {t.filterOrigTitle}</div>
-                  <div className="text-[10px] text-slate-500 font-normal">{t.filterOrigSub}</div>
+                  <div className="text-xs flex items-center justify-center gap-1"><ImageIcon className="w-3.5 h-3.5" /> {t.filterOrigTitle}</div>
+                  <div className="text-[10px] text-slate-500 font-normal mt-0.5">{t.filterOrigSub}</div>
                 </button>
               </div>
+            </div>
+
+            {/* Customer Name (Optional, after file selection) */}
+            <div className="mb-4">
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {t.customerNameLabel}{' '}
+                  <span className="text-slate-500 font-normal">{t.customerNameHint}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const randomNum = Math.floor(1000 + Math.random() * 9000)
+                    const newName = `Customer #${randomNum}`
+                    setCustomerName(newName)
+                    try { localStorage.setItem('nearby_customer_name', newName) } catch {}
+                  }}
+                  className="text-[11px] text-[#FF5722] hover:text-[#E64A19] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5722] rounded px-1"
+                >
+                  {t.randomizeName}
+                </button>
+              </div>
+              <input
+                type="text"
+                value={customerName}
+                onChange={e => {
+                  setCustomerName(e.target.value)
+                  try { localStorage.setItem('nearby_customer_name', e.target.value) } catch {}
+                }}
+                placeholder={t.customerPlaceholder}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 focus:border-[#FF5722] focus:ring-2 focus:ring-[#FF5722]/20 rounded-xl text-sm text-slate-900 placeholder-slate-400 outline-none transition-all motion-reduce:transition-none"
+                required
+              />
             </div>
 
             {/* Paper Size & Orientation */}
             <div className="grid grid-cols-2 gap-3 mb-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {t.paperSizeLabel}
                 </label>
                 <select
                   value={paperSize}
                   onChange={e => setPaperSize(e.target.value as 'A4' | 'Legal' | '4x6')}
-                  className="w-full h-10 px-3 bg-[#090d16] border border-[#1e293b] rounded-xl text-xs font-semibold text-white outline-none focus:border-blue-500"
+                  className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 outline-none focus:border-[#FF5722] focus-visible:ring-2 focus-visible:ring-[#FF5722]/20"
                 >
                   <option value="A4">A4 (Standard Xerox)</option>
                   <option value="Legal">Legal (8.5×14")</option>
@@ -1858,15 +2141,15 @@ export default function CustomerUploadPortal() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {t.orientationLabel}
                 </label>
-                <div className="grid grid-cols-2 h-10 border border-[#1e293b] rounded-xl overflow-hidden bg-[#090d16]">
+                <div className="grid grid-cols-2 h-10 border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
                   <button
                     type="button"
                     onClick={() => setOrientation('portrait')}
-                    className={`text-xs font-semibold transition-colors ${
-                      orientation === 'portrait' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-400 hover:text-white'
+                    className={`text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722] ${
+                      orientation === 'portrait' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     {t.portrait}
@@ -1874,8 +2157,8 @@ export default function CustomerUploadPortal() {
                   <button
                     type="button"
                     onClick={() => setOrientation('landscape')}
-                    className={`text-xs font-semibold transition-colors ${
-                      orientation === 'landscape' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-400 hover:text-white'
+                    className={`text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722] ${
+                      orientation === 'landscape' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     {t.landscape}
@@ -1887,22 +2170,22 @@ export default function CustomerUploadPortal() {
             {/* Copies & Color Mode */}
             <div className="grid grid-cols-2 gap-3 mb-5">
               <div>
-                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {t.copiesLabel}
                 </label>
-                <div className="flex items-center h-10 border border-[#1e293b] rounded-xl overflow-hidden bg-[#090d16]">
+                <div className="flex items-center h-10 border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
                   <button
                     type="button"
                     onClick={() => setCopies(c => Math.max(1, c - 1))}
-                    className="w-10 h-full text-base font-bold text-slate-300 hover:bg-slate-800"
+                    className="w-10 h-full text-base font-bold text-slate-700 hover:bg-slate-200/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722]"
                   >
                     -
                   </button>
-                  <div className="flex-1 text-center font-bold text-sm text-white">{copies}</div>
+                  <div className="flex-1 text-center font-bold text-sm text-slate-900">{copies}</div>
                   <button
                     type="button"
                     onClick={() => setCopies(c => Math.min(99, c + 1))}
-                    className="w-10 h-full text-base font-bold text-slate-300 hover:bg-slate-800"
+                    className="w-10 h-full text-base font-bold text-slate-700 hover:bg-slate-200/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722]"
                   >
                     +
                   </button>
@@ -1910,15 +2193,15 @@ export default function CustomerUploadPortal() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {t.colorModeLabel}
                 </label>
-                <div className="grid grid-cols-2 h-10 border border-[#1e293b] rounded-xl overflow-hidden bg-[#090d16]">
+                <div className="grid grid-cols-2 h-10 border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
                   <button
                     type="button"
                     onClick={() => setColorMode('bw')}
-                    className={`text-xs font-semibold transition-colors ${
-                      colorMode === 'bw' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-400 hover:text-white'
+                    className={`text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722] ${
+                      colorMode === 'bw' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     {t.btnBw}
@@ -1926,8 +2209,8 @@ export default function CustomerUploadPortal() {
                   <button
                     type="button"
                     onClick={() => setColorMode('color')}
-                    className={`text-xs font-semibold transition-colors ${
-                      colorMode === 'color' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-400 hover:text-white'
+                    className={`text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF5722] ${
+                      colorMode === 'color' ? 'bg-[#FF5722] text-white font-bold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     {t.btnColor}
@@ -1936,22 +2219,123 @@ export default function CustomerUploadPortal() {
               </div>
             </div>
 
-            {/* Send to Printer Button */}
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={handleSubmit}
-              className="w-full py-3.5 bg-[#FF5722] hover:bg-[#E64A19] disabled:opacity-50 text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-[#FF5722]/30 transition-all cursor-pointer"
-            >
+            {/* Per Page Image/Doc Layout (Syncs with Shop Panel) */}
+            <div className="mb-4 p-3 bg-white border border-slate-200 rounded-xl shadow-sm">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-800">Images / Pages Per Sheet</span>
+                <button
+                  type="button"
+                  onClick={() => setFitMode(m => (m === 'fill' ? 'fit' : 'fill'))}
+                  className="text-[11px] font-semibold px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                >
+                  {fitMode === 'fill' ? 'Fill (Crop)' : 'Fit (No Crop)'}
+                </button>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {([1, 2, 4, 6, 9] as const).map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setNup(n)}
+                    className={`py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                      nup === n
+                        ? 'bg-[#FF5722]/15 text-[#FF5722] border-[#FF5722]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    {n}x
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* File Auto-Delete Retention Selector */}
+            <div className="mb-4 p-3 bg-white border border-slate-200 rounded-xl shadow-sm">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-800">Auto-Delete File After</span>
+                <span className="text-[11px] text-slate-500">Min 5m • Max 12h</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { label: '10 min', mins: 10 },
+                  { label: '30 min', mins: 30 },
+                  { label: '5 hr', mins: 300 },
+                ].map(opt => (
+                  <button
+                    key={opt.mins}
+                    type="button"
+                    onClick={() => {
+                      setIsCustomRetention(false)
+                      setRetentionMinutes(opt.mins)
+                    }}
+                    className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      !isCustomRetention && retentionMinutes === opt.mins
+                        ? 'bg-[#FF5722]/15 text-[#FF5722] border-[#FF5722]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setIsCustomRetention(true)}
+                  className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    isCustomRetention
+                      ? 'bg-[#FF5722]/15 text-[#FF5722] border-[#FF5722]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  Custom
+                </button>
+              </div>
+              {isCustomRetention && (
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={5}
+                    max={720}
+                    value={retentionMinutes}
+                    onChange={e => setRetentionMinutes(Math.min(720, Math.max(5, Number(e.target.value) || 5)))}
+                    className="w-24 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono outline-none focus:border-[#FF5722]"
+                  />
+                  <span className="text-xs text-slate-500">minutes (5 – 720)</span>
+                </div>
+              )}
+            </div>
+
+            {/* Sticky Bottom Action Bar */}
+            <div className="sticky bottom-0 z-20 bg-[#FAF7F0]/95 backdrop-blur border-t border-[#E4DCCE] px-4 py-3 -mx-4 sm:mx-0 sm:rounded-xl sm:border flex items-center justify-between gap-3 shadow-[0_-4px_12px_rgba(0,0,0,0.05)]">
+              <div className="text-xs text-slate-600 font-medium">
+                <span className="font-bold text-slate-900">
+                  {mode === 'card' ? '1 Card' : batchImages.length > 0 ? `${Math.ceil(batchImages.length / nup)} Sheet(s)` : `${docPdfPages} Page(s)`}
+                </span>
+                {' • '}
+                <span>{copies} {copies === 1 ? 'Copy' : 'Copies'}</span>
+                {' • '}
+                <span className="font-bold text-[#FF5722]">
+                  ₹{(mode === 'card' ? 10 * copies : (batchImages.length > 0 ? Math.ceil(batchImages.length / nup) : docPdfPages) * copies * (colorMode === 'color' ? 10 : 2)).toFixed(0)}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleSubmit}
+                className="min-h-[46px] px-6 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:opacity-50 text-white font-bold text-sm rounded-lg flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
               {isSubmitting ? (
                 <>
                   <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                   <span>{submitProgress > 50 ? t.uploadingFile : t.submitting} ({submitProgress}%)</span>
                 </>
               ) : (
-                <span>{t.submitBtn}</span>
+                <>
+                  <Printer className="w-4 h-4" />
+                  <span>{t.submitBtn}</span>
+                </>
               )}
             </button>
+            </div>
 
             {/* Footer Notice */}
             <p className="text-[11px] text-slate-400 text-center mt-3.5 leading-relaxed">
@@ -1960,48 +2344,69 @@ export default function CustomerUploadPortal() {
           </div>
         ) : (
           /* Success Screen */
-          <div className="bg-[#131b2e] border border-[#1e293b] rounded-2xl p-6 text-center shadow-2xl animate-in fade-in zoom-in-95 duration-300">
-            <div className="w-14 h-14 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 rounded-full flex items-center justify-center text-2xl mx-auto mb-3 shadow-lg shadow-emerald-500/10">
+          <div className="bg-[#FAF7F0] border border-[#E4DCCE] rounded-2xl p-6 text-center shadow-sm animate-in fade-in zoom-in-95 duration-300 motion-reduce:animate-none">
+            <div className="w-14 h-14 bg-emerald-50 border border-emerald-200 text-emerald-600 rounded-full flex items-center justify-center text-2xl mx-auto mb-3">
               ✓
             </div>
-            <h2 className="text-lg font-bold text-white mb-1">{t.successTitle}</h2>
-            <p className="text-xs text-slate-400 mb-4">{t.successSub}</p>
+            <h2 className="text-lg font-bold text-slate-900 mb-1">{t.successTitle}</h2>
+            <p className="text-xs text-slate-600 mb-4">{t.successSub}</p>
 
-            <div className="bg-[#090d16] border border-[#1e293b] rounded-xl p-3.5 text-left text-xs mb-4 space-y-2">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-left text-xs mb-4 space-y-2">
               <div className="flex justify-between">
-                <span className="text-slate-400">{t.resCustomerLabel}</span>
-                <span className="font-semibold text-white">{successJob.customer}</span>
+                <span className="text-slate-500">{t.resCustomerLabel}</span>
+                <span className="font-semibold text-slate-900">{successJob.customer}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">{t.resShopLabel}</span>
-                <span className="font-semibold text-blue-400">{successJob.shop}</span>
+                <span className="text-slate-500">{t.resShopLabel}</span>
+                <span className="font-semibold text-[#FF5722]">{successJob.shop}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">{t.resDetailsLabel}</span>
-                <span className="font-semibold text-white">{successJob.details}</span>
+                <span className="text-slate-500">{t.resDetailsLabel}</span>
+                <span className="font-semibold text-slate-900">{successJob.details}</span>
               </div>
-              <div className="flex justify-between pt-1 border-t border-slate-800">
-                <span className="text-slate-400">{t.resStatusLabel}</span>
-                <span className="font-semibold text-emerald-400 flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+
+              {(() => {
+                const vpa = (shopDetails as unknown as { upi_id?: string })?.upi_id || ''
+                if (!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(vpa)) return null
+                const estAmount = (mode === 'card' ? 10 : (batchImages.length > 0 ? Math.ceil(batchImages.length / nup) : docPdfPages) * copies * (colorMode === 'color' ? 10 : 2))
+                const upiUri = buildUpiPayUri(vpa, successJob.shop || 'PurgePrint Shop', estAmount, `PurgePrint Order - ${successJob.customer}`)
+                return (
+                  <div className="mt-4 p-4 bg-[#FAF7F0] border border-[#E4DCCE] rounded-2xl flex flex-col items-center gap-2.5 text-center">
+                    <div className="text-xs font-bold text-slate-900">Pay ₹{estAmount.toFixed(0)} via UPI</div>
+                    <div className="p-2.5 bg-white rounded-xl border border-[#E4DCCE]">
+                      <QRCodeSVG value={upiUri} size={150} level="M" includeMargin={false} />
+                    </div>
+                    <a
+                      href={upiUri}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white text-xs font-bold text-center transition-colors"
+                    >
+                      Make Payment (₹{estAmount.toFixed(0)})
+                    </a>
+                  </div>
+                )
+              })()}
+              <div className="flex justify-between pt-1 border-t border-slate-200">
+                <span className="text-slate-500">{t.resStatusLabel}</span>
+                <span className="font-semibold text-emerald-600 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse motion-reduce:animate-none" />
                   {t.resStatusVal}
                 </span>
               </div>
             </div>
 
             {/* Google AdSense / Sponsor Placeholder */}
-            <div className="bg-[#090d16] border border-dashed border-[#1e293b] rounded-xl p-3 mb-5 text-center">
-              <div className="text-[9px] uppercase tracking-wider text-slate-500 font-semibold mb-0.5">
+            <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-3 mb-5 text-center">
+              <div className="text-[9px] uppercase tracking-wider text-slate-400 font-semibold mb-0.5">
                 Advertisement
               </div>
-              <div className="text-xs font-semibold text-slate-200">AuraPrint Smart Self-Service</div>
-              <div className="text-[11px] text-slate-400">Fast · 100% Private · Zero WhatsApp Hassle</div>
+              <div className="text-xs font-semibold text-slate-800">PurgePrint Smart Self-Service</div>
+              <div className="text-[11px] text-slate-500">Fast · 100% Private · Zero WhatsApp Hassle</div>
             </div>
 
             <button
               type="button"
               onClick={resetForm}
-              className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs rounded-xl transition-colors"
+              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5722] focus-visible:ring-offset-2"
             >
               {t.printAnotherBtn}
             </button>

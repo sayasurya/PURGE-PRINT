@@ -9,15 +9,45 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string
 }
 
+interface ShopSession {
+  email: string
+  name: string
+  picture?: string
+  role: string
+  shop_id?: string
+  staff_id?: string
+}
+
+function getCookieValue(cookieHeader: string, name: string): string {
+  const parts = cookieHeader.split(';')
+  for (const part of parts) {
+    const idx = part.indexOf('=')
+    if (idx === -1) continue
+    if (part.slice(0, idx).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim())
+      } catch {
+        return part.slice(idx + 1).trim()
+      }
+    }
+  }
+  return ''
+}
+
+function isOwnerRole(role: string): boolean {
+  return role !== 'staff'
+}
+
 async function requireShopSession(
   request: Request,
   url: URL,
   secret: string
-): Promise<{ email: string; name: string; picture?: string; role: string } | null> {
+): Promise<ShopSession | null> {
   const authHeader = request.headers.get('Authorization') || ''
   const bearer = authHeader.replace(/^Bearer\s+/i, '').trim()
   const queryToken = url.searchParams.get('token') || ''
-  const token = bearer || queryToken
+  const cookieToken = getCookieValue(request.headers.get('Cookie') || '', 'pp_session')
+  const token = bearer || queryToken || cookieToken
   if (!token) return null
 
   const payload = await verifyJwt(token, secret)
@@ -26,7 +56,9 @@ async function requireShopSession(
     email: String(payload.email).toLowerCase(),
     name: String(payload.name || ''),
     picture: payload.picture ? String(payload.picture) : undefined,
-    role: String(payload.role || 'shop_owner'),
+    role: String(payload.role || 'owner'),
+    shop_id: payload.shop_id ? String(payload.shop_id).toLowerCase() : undefined,
+    staff_id: payload.staff_id ? String(payload.staff_id) : undefined,
   }
 }
 
@@ -45,10 +77,10 @@ async function canAccessShop(
 }
 
 // Default fallback secret for signing tokens (override via `wrangler secret put ADMIN_JWT_SECRET`)
-const DEFAULT_JWT_SECRET = 'auraprint_super_secret_jwt_key_2026_suryasaya'
+const DEFAULT_JWT_SECRET = 'purgeprint_super_secret_jwt_key_2026_suryasaya'
 const DEFAULT_ADMIN_EMAIL = 'suryasaya096@gmail.com'
 // Default admin password if not configured in secrets (user can change anytime)
-const DEFAULT_ADMIN_PASS = 'AuraPrint@2026!'
+const DEFAULT_ADMIN_PASS = 'PurgePrint@2026!'
 
 function corsHeaders(origin: string | null = '*'): Record<string, string> {
   return {
@@ -66,6 +98,148 @@ function jsonResponse(data: unknown, status = 200, origin: string | null = '*'):
       ...corsHeaders(origin),
     },
   })
+}
+
+function jsonWithSessionCookie(
+  data: unknown,
+  token: string,
+  status = 200,
+  origin: string | null = '*',
+  maxAgeSec = 60 * 60 * 24 * 7
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Set-Cookie': `pp_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`,
+      ...corsHeaders(origin),
+    },
+  })
+}
+
+function hexFromBytes(bytes: Uint8Array): string {
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function bytesFromHex(hex: string): Uint8Array<ArrayBuffer> {
+  const clean = hex.trim()
+  const out = new Uint8Array(new ArrayBuffer(clean.length / 2))
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16)
+  }
+  return out
+}
+
+async function hashSecretPBKDF2(plain: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(16)))
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(plain),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  )
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  )
+  return `pbkdf2$100000$${hexFromBytes(salt)}$${hexFromBytes(new Uint8Array(derived))}`
+}
+
+async function verifySecretPBKDF2(plain: string, stored: string): Promise<boolean> {
+  try {
+    const parts = stored.split('$')
+    if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false
+    const iterations = parseInt(parts[1], 10)
+    const salt = bytesFromHex(parts[2])
+    const expected = bytesFromHex(parts[3])
+    if (!iterations || salt.length === 0 || expected.length === 0) return false
+
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(plain),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    )
+    const derived = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+        keyMaterial,
+        expected.length * 8
+      )
+    )
+    if (derived.length !== expected.length) return false
+    let diff = 0
+    for (let i = 0; i < derived.length; i++) {
+      diff |= derived[i] ^ expected[i]
+    }
+    return diff === 0
+  } catch {
+    return false
+  }
+}
+
+async function generateUniqueShopCode(db: D1Database): Promise<string> {
+  for (let i = 0; i < 12; i++) {
+    const num = 1000 + Math.floor(Math.random() * 9000)
+    const code = `PP-${num}`
+    const existing = await db.prepare(`SELECT 1 FROM shops WHERE shop_code = ?`).bind(code).first()
+    if (!existing) return code
+  }
+  return `PP-${Date.now().toString(36).slice(-4).toUpperCase()}`
+}
+
+let authSchemaReady = false
+async function ensureAuthSchema(db: D1Database): Promise<void> {
+  if (authSchemaReady) return
+  try {
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT DEFAULT '',
+        password_hash TEXT DEFAULT NULL,
+        google_id TEXT DEFAULT NULL UNIQUE,
+        role TEXT DEFAULT 'owner',
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      )`
+    ).run()
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS shop_staff (
+        id TEXT PRIMARY KEY,
+        shop_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        pin_hash TEXT NOT NULL,
+        role TEXT DEFAULT 'staff',
+        is_active INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (shop_id) REFERENCES shops(shop_id) ON DELETE CASCADE
+      )`
+    ).run()
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+        key TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        window_start INTEGER NOT NULL
+      )`
+    ).run()
+    try {
+      await db.prepare(`ALTER TABLE shops ADD COLUMN shop_code TEXT DEFAULT NULL`).run()
+    } catch {
+      // Column already exists
+    }
+    try {
+      await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_shops_shop_code ON shops(shop_code)`).run()
+    } catch {
+      // Index already exists
+    }
+    authSchemaReady = true
+  } catch (err) {
+    console.error('ensureAuthSchema error:', err)
+  }
 }
 
 // UTF-8 safe Base64URL encoder/decoder
@@ -170,11 +344,13 @@ export default {
     const superAdminEmail = (env.SUPER_ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase()
 
     try {
+      await ensureAuthSchema(env.DB)
+
       // -------------------------------------------------------------
       // 1. HEALTH CHECK & GOOGLE OAUTH FLOW
       // -------------------------------------------------------------
       if (url.pathname === '/api/health') {
-        return jsonResponse({ status: 'ok', service: 'AuraPrint Cloudflare API', time: new Date().toISOString() })
+        return jsonResponse({ status: 'ok', service: 'PurgePrint Cloudflare API', time: new Date().toISOString() })
       }
 
       if (url.pathname === '/api/auth/google/start' && request.method === 'GET') {
@@ -188,8 +364,8 @@ export default {
         const requestedRedirect = url.searchParams.get('redirect_to') || `${url.origin}/shop-panel`
         const isSafeRedirect =
           requestedRedirect.startsWith(url.origin) ||
-          requestedRedirect.startsWith('https://auraprint.app') ||
-          requestedRedirect.startsWith('https://www.auraprint.app') ||
+          requestedRedirect.startsWith('https://purgeprint.com') ||
+          requestedRedirect.startsWith('https://www.purgeprint.com') ||
           requestedRedirect.startsWith('http://127.0.0.1:') ||
           requestedRedirect.startsWith('http://localhost:')
         const finalRedirect = isSafeRedirect ? requestedRedirect : `${url.origin}/shop-panel`
@@ -256,13 +432,38 @@ export default {
         }
 
         const email = userInfo.email.toLowerCase()
+        const googleId = userInfo.id ? String(userInfo.id) : null
+        const displayName = userInfo.name || email.split('@')[0]
+
+        const existingUser = await env.DB.prepare(
+          `SELECT id, google_id FROM users WHERE LOWER(email) = ? LIMIT 1`
+        )
+          .bind(email)
+          .first<{ id: string; google_id: string | null }>()
+
+        if (existingUser) {
+          if (googleId && !existingUser.google_id) {
+            await env.DB.prepare(
+              `UPDATE users SET google_id = ?, name = CASE WHEN name = '' THEN ? ELSE name END, updated_at = datetime('now') WHERE id = ?`
+            )
+              .bind(googleId, displayName, existingUser.id)
+              .run()
+          }
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO users (id, email, name, password_hash, google_id, role) VALUES (?, ?, ?, NULL, ?, 'owner')`
+          )
+            .bind(crypto.randomUUID(), email, displayName, googleId)
+            .run()
+        }
+
         const authJwt = await signJwt(
           {
             sub: userInfo.id || email,
             email,
-            name: userInfo.name || email.split('@')[0],
+            name: displayName,
             picture: userInfo.picture || '',
-            role: email === superAdminEmail ? 'super_admin' : 'shop_owner',
+            role: email === superAdminEmail ? 'super_admin' : 'owner',
             exp: Math.floor(Date.now() / 1000) + 86400 * 7,
           },
           secret
@@ -274,19 +475,388 @@ export default {
       if (url.pathname === '/api/auth/me' && request.method === 'GET') {
         const session = await requireShopSession(request, url, secret)
         if (!session) {
-          return jsonResponse({ ok: false, error: 'Unauthorized: Google Sign-In required' }, 401, origin)
+          return jsonResponse({ ok: false, error: 'Unauthorized: Sign in required' }, 401, origin)
         }
-        const shop = await env.DB.prepare(
-          `SELECT shop_id, shop_name, owner_name, owner_email, status, last_active_at, created_at
-           FROM shops
-           WHERE LOWER(owner_email) = ?
-           ORDER BY created_at DESC
-           LIMIT 1`
-        )
-          .bind(session.email)
-          .first()
+
+        let shop: {
+          shop_id: string
+          shop_name: string
+          owner_name: string
+          owner_email: string
+          shop_code: string | null
+          status: string
+          last_active_at: number | null
+          created_at: string
+        } | null = null
+
+        if (session.role === 'staff' && session.shop_id) {
+          shop = await env.DB.prepare(
+            `SELECT shop_id, shop_name, owner_name, owner_email, shop_code, status, last_active_at, created_at
+             FROM shops
+             WHERE shop_id = ?
+             LIMIT 1`
+          )
+            .bind(session.shop_id)
+            .first()
+        } else {
+          shop = await env.DB.prepare(
+            `SELECT shop_id, shop_name, owner_name, owner_email, shop_code, status, last_active_at, created_at
+             FROM shops
+             WHERE LOWER(owner_email) = ?
+             ORDER BY created_at DESC
+             LIMIT 1`
+          )
+            .bind(session.email)
+            .first()
+        }
+
+        if (shop && !shop.shop_code) {
+          const generatedCode = await generateUniqueShopCode(env.DB)
+          await env.DB.prepare(`UPDATE shops SET shop_code = ? WHERE shop_id = ?`)
+            .bind(generatedCode, shop.shop_id)
+            .run()
+          shop.shop_code = generatedCode
+        }
 
         return jsonResponse({ ok: true, user: session, shop: shop || null }, 200, origin)
+      }
+
+      if (url.pathname === '/api/auth/signup' && request.method === 'POST') {
+        const body = (await request.json()) as {
+          email?: string
+          password?: string
+          confirmPassword?: string
+          name?: string
+        }
+        const email = (body.email || '').trim().toLowerCase()
+        const password = body.password || ''
+        const confirmPassword = body.confirmPassword || ''
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return jsonResponse({ ok: false, error: 'Please enter a valid email address.' }, 400, origin)
+        }
+        if (password.length < 8) {
+          return jsonResponse({ ok: false, error: 'Password must be at least 8 characters long.' }, 400, origin)
+        }
+        if (password !== confirmPassword) {
+          return jsonResponse({ ok: false, error: 'Passwords do not match.' }, 400, origin)
+        }
+
+        const existingUser = await env.DB.prepare(
+          `SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1`
+        )
+          .bind(email)
+          .first<{ id: string }>()
+
+        if (existingUser) {
+          return jsonResponse(
+            { ok: false, error: 'An account with this email already exists. Please sign in.' },
+            409,
+            origin
+          )
+        }
+
+        const userId = crypto.randomUUID()
+        const displayName = (body.name || email.split('@')[0]).trim()
+        const passwordHash = await hashSecretPBKDF2(password)
+        const role = email === superAdminEmail ? 'super_admin' : 'owner'
+
+        await env.DB.prepare(
+          `INSERT INTO users (id, email, name, password_hash, role) VALUES (?, ?, ?, ?, ?)`
+        )
+          .bind(userId, email, displayName, passwordHash, role)
+          .run()
+
+        // Ensure existing shop without shop_code gets one if already bound to this email
+        const existingShop = await env.DB.prepare(
+          `SELECT shop_id, shop_code FROM shops WHERE LOWER(owner_email) = ? LIMIT 1`
+        )
+          .bind(email)
+          .first<{ shop_id: string; shop_code: string | null }>()
+        if (existingShop && !existingShop.shop_code) {
+          const code = await generateUniqueShopCode(env.DB)
+          await env.DB.prepare(`UPDATE shops SET shop_code = ? WHERE shop_id = ?`)
+            .bind(code, existingShop.shop_id)
+            .run()
+        }
+
+        const token = await signJwt(
+          {
+            sub: userId,
+            email,
+            name: displayName,
+            role,
+            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
+          },
+          secret
+        )
+
+        return jsonWithSessionCookie({ ok: true, token }, token, 201, origin)
+      }
+
+      if (url.pathname === '/api/auth/login' && request.method === 'POST') {
+        const body = (await request.json()) as { email?: string; password?: string }
+        const email = (body.email || '').trim().toLowerCase()
+        const password = body.password || ''
+
+        if (!email || !password) {
+          return jsonResponse({ ok: false, error: 'Email and password are required.' }, 400, origin)
+        }
+
+        const user = await env.DB.prepare(
+          `SELECT id, email, name, password_hash, role FROM users WHERE LOWER(email) = ? LIMIT 1`
+        )
+          .bind(email)
+          .first<{ id: string; email: string; name: string; password_hash: string | null; role: string }>()
+
+        if (!user) {
+          return jsonResponse({ ok: false, error: 'Invalid email or password.' }, 401, origin)
+        }
+        if (!user.password_hash) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: 'This account was created with Google. Please click "Continue with Google" to sign in.',
+            },
+            400,
+            origin
+          )
+        }
+
+        const valid = await verifySecretPBKDF2(password, user.password_hash)
+        if (!valid) {
+          return jsonResponse({ ok: false, error: 'Invalid email or password.' }, 401, origin)
+        }
+
+        const role = email === superAdminEmail ? 'super_admin' : (user.role || 'owner')
+        const token = await signJwt(
+          {
+            sub: user.id,
+            email: user.email.toLowerCase(),
+            name: user.name || email.split('@')[0],
+            role,
+            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
+          },
+          secret
+        )
+
+        return jsonWithSessionCookie({ ok: true, token }, token, 200, origin)
+      }
+
+      if (url.pathname === '/api/auth/staff-login' && request.method === 'POST') {
+        const body = (await request.json()) as { shop_code?: string; shop_id?: string; pin?: string }
+        const rawCode = (body.shop_code || body.shop_id || '').trim().toUpperCase()
+        const pin = (body.pin || '').trim()
+
+        if (!rawCode || !/^\d{4,6}$/.test(pin)) {
+          return jsonResponse({ ok: false, error: 'Shop Code and 4–6 digit Staff PIN are required.' }, 400, origin)
+        }
+
+        const clientIp =
+          request.headers.get('CF-Connecting-IP') ||
+          request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+          'unknown'
+        const rateKey = `staff:${clientIp}:${rawCode}`
+        const nowMs = Date.now()
+        const windowMs = 15 * 60 * 1000
+
+        const rateRow = await env.DB.prepare(
+          `SELECT attempts, window_start FROM auth_rate_limits WHERE key = ?`
+        )
+          .bind(rateKey)
+          .first<{ attempts: number; window_start: number }>()
+
+        if (rateRow && nowMs - rateRow.window_start < windowMs && rateRow.attempts >= 5) {
+          return jsonResponse(
+            { ok: false, error: 'Too many failed PIN attempts. Please try again in 15 minutes.' },
+            429,
+            origin
+          )
+        }
+
+        const shop = await env.DB.prepare(
+          `SELECT shop_id, shop_name, owner_email, shop_code FROM shops WHERE UPPER(shop_code) = ? OR LOWER(shop_id) = ? LIMIT 1`
+        )
+          .bind(rawCode, rawCode.toLowerCase())
+          .first<{ shop_id: string; shop_name: string; owner_email: string; shop_code: string | null }>()
+
+        let matchedStaff: { id: string; name: string; role: string } | null = null
+        if (shop) {
+          const staffRows = await env.DB.prepare(
+            `SELECT id, name, pin_hash, role FROM shop_staff WHERE shop_id = ? AND is_active = 1`
+          )
+            .bind(shop.shop_id)
+            .all<{ id: string; name: string; pin_hash: string; role: string }>()
+
+          for (const row of staffRows.results || []) {
+            if (await verifySecretPBKDF2(pin, row.pin_hash)) {
+              matchedStaff = { id: row.id, name: row.name, role: row.role || 'staff' }
+              break
+            }
+          }
+        }
+
+        if (!shop || !matchedStaff) {
+          const nextAttempts =
+            rateRow && nowMs - rateRow.window_start < windowMs ? rateRow.attempts + 1 : 1
+          const nextWindowStart =
+            rateRow && nowMs - rateRow.window_start < windowMs ? rateRow.window_start : nowMs
+          await env.DB.prepare(
+            `INSERT INTO auth_rate_limits (key, attempts, window_start) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET attempts = excluded.attempts, window_start = excluded.window_start`
+          )
+            .bind(rateKey, nextAttempts, nextWindowStart)
+            .run()
+
+          return jsonResponse({ ok: false, error: 'Invalid Shop Code or Staff PIN.' }, 401, origin)
+        }
+
+        await env.DB.prepare(`DELETE FROM auth_rate_limits WHERE key = ?`).bind(rateKey).run()
+
+        const token = await signJwt(
+          {
+            staff_id: matchedStaff.id,
+            email: (shop.owner_email || `${shop.shop_id}@staff.purgeprint.local`).toLowerCase(),
+            name: matchedStaff.name,
+            role: 'staff',
+            shop_id: shop.shop_id,
+            shop_code: shop.shop_code || rawCode,
+            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 12,
+          },
+          secret
+        )
+        return jsonWithSessionCookie({ ok: true, token }, token, 200, origin, 60 * 60 * 12)
+      }
+
+      // -------------------------------------------------------------
+      // STAFF MANAGEMENT (OWNER ONLY)
+      // -------------------------------------------------------------
+      if (url.pathname === '/api/shop/staff' || url.pathname.startsWith('/api/shop/staff/')) {
+        const session = await requireShopSession(request, url, secret)
+        if (!session) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, origin)
+        }
+        if (!isOwnerRole(session.role)) {
+          return jsonResponse({ ok: false, error: 'Forbidden: Owner access required' }, 403, origin)
+        }
+
+        const requestedShopId = (url.searchParams.get('shop_id') || '').trim().toLowerCase()
+        const ownerShop = requestedShopId
+          ? await env.DB.prepare(
+              `SELECT shop_id, shop_code, owner_email FROM shops WHERE shop_id = ? LIMIT 1`
+            )
+              .bind(requestedShopId)
+              .first<{ shop_id: string; shop_code: string | null; owner_email: string }>()
+          : await env.DB.prepare(
+              `SELECT shop_id, shop_code, owner_email FROM shops WHERE LOWER(owner_email) = ? ORDER BY created_at DESC LIMIT 1`
+            )
+              .bind(session.email)
+              .first<{ shop_id: string; shop_code: string | null; owner_email: string }>()
+
+        if (
+          !ownerShop ||
+          (ownerShop.owner_email.toLowerCase() !== session.email && session.email !== superAdminEmail)
+        ) {
+          return jsonResponse({ ok: false, error: 'Shop not found or forbidden' }, 403, origin)
+        }
+
+        if (!ownerShop.shop_code) {
+          const generatedCode = await generateUniqueShopCode(env.DB)
+          await env.DB.prepare(`UPDATE shops SET shop_code = ? WHERE shop_id = ?`)
+            .bind(generatedCode, ownerShop.shop_id)
+            .run()
+          ownerShop.shop_code = generatedCode
+        }
+
+        if (request.method === 'GET' && url.pathname === '/api/shop/staff') {
+          const list = await env.DB.prepare(
+            `SELECT id, shop_id, name, role, is_active, created_at
+             FROM shop_staff
+             WHERE shop_id = ?
+             ORDER BY created_at DESC`
+          )
+            .bind(ownerShop.shop_id)
+            .all()
+          return jsonResponse(
+            {
+              ok: true,
+              shop_id: ownerShop.shop_id,
+              shop_code: ownerShop.shop_code,
+              staff: list.results || [],
+            },
+            200,
+            origin
+          )
+        }
+
+        if (request.method === 'POST' && url.pathname === '/api/shop/staff') {
+          const body = (await request.json()) as { name?: string; pin?: string }
+          const name = (body.name || '').trim()
+          const pin = (body.pin || '').trim()
+          if (!name) {
+            return jsonResponse({ ok: false, error: 'Staff name is required.' }, 400, origin)
+          }
+          if (!/^\d{4,6}$/.test(pin)) {
+            return jsonResponse({ ok: false, error: 'PIN must be 4 to 6 digits.' }, 400, origin)
+          }
+          const staffId = crypto.randomUUID()
+          const pinHash = await hashSecretPBKDF2(pin)
+          await env.DB.prepare(
+            `INSERT INTO shop_staff (id, shop_id, name, pin_hash, role, is_active) VALUES (?, ?, ?, ?, 'staff', 1)`
+          )
+            .bind(staffId, ownerShop.shop_id, name, pinHash)
+            .run()
+
+          return jsonResponse(
+            {
+              ok: true,
+              staff: {
+                id: staffId,
+                shop_id: ownerShop.shop_id,
+                name,
+                role: 'staff',
+                is_active: 1,
+                created_at: new Date().toISOString(),
+              },
+            },
+            201,
+            origin
+          )
+        }
+
+        const staffIdFromPath = url.pathname.startsWith('/api/shop/staff/')
+          ? url.pathname.slice('/api/shop/staff/'.length).trim()
+          : ''
+
+        if (request.method === 'PATCH') {
+          const body = (await request.json()) as { id?: string; is_active?: boolean | number }
+          const targetId = staffIdFromPath || (body.id || '').trim()
+          if (!targetId) {
+            return jsonResponse({ ok: false, error: 'Staff ID required.' }, 400, origin)
+          }
+          const nextActive = body.is_active ? 1 : 0
+          await env.DB.prepare(
+            `UPDATE shop_staff SET is_active = ? WHERE id = ? AND shop_id = ?`
+          )
+            .bind(nextActive, targetId, ownerShop.shop_id)
+            .run()
+          return jsonResponse({ ok: true, id: targetId, is_active: nextActive }, 200, origin)
+        }
+
+        if (request.method === 'DELETE') {
+          const targetId = staffIdFromPath || (url.searchParams.get('id') || '').trim()
+          if (!targetId) {
+            return jsonResponse({ ok: false, error: 'Staff ID required.' }, 400, origin)
+          }
+          await env.DB.prepare(
+            `DELETE FROM shop_staff WHERE id = ? AND shop_id = ?`
+          )
+            .bind(targetId, ownerShop.shop_id)
+            .run()
+          return jsonResponse({ ok: true, deleted: targetId }, 200, origin)
+        }
+
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, origin)
       }
 
       // -------------------------------------------------------------
@@ -295,7 +865,10 @@ export default {
       if (url.pathname === '/api/shops/register-or-update' && request.method === 'POST') {
         const session = await requireShopSession(request, url, secret)
         if (!session) {
-          return jsonResponse({ error: 'Unauthorized: Google Sign-In required' }, 401, origin)
+          return jsonResponse({ error: 'Unauthorized: Sign in required' }, 401, origin)
+        }
+        if (!isOwnerRole(session.role)) {
+          return jsonResponse({ error: 'Forbidden: Owner access required' }, 403, origin)
         }
 
         const body = (await request.json()) as {
@@ -312,9 +885,9 @@ export default {
         }
 
         // Prevent hijacking another user's shop_id
-        const existing = await env.DB.prepare(`SELECT owner_email FROM shops WHERE shop_id = ?`)
+        const existing = await env.DB.prepare(`SELECT owner_email, shop_code FROM shops WHERE shop_id = ?`)
           .bind(shopId)
-          .first<{ owner_email?: string }>()
+          .first<{ owner_email?: string; shop_code?: string | null }>()
         if (
           existing &&
           existing.owner_email &&
@@ -322,28 +895,30 @@ export default {
           session.email !== superAdminEmail
         ) {
           return jsonResponse(
-            { error: `Shop ID "${shopId}" is already registered to another Google account.` },
+            { error: `Shop ID "${shopId}" is already registered to another owner account.` },
             403,
             origin
           )
         }
 
+        const shopCode = existing?.shop_code || (await generateUniqueShopCode(env.DB))
         const now = Date.now()
         const resolvedOwnerName = (body.owner_name || session.name || 'Store Counter').trim()
         // Upsert into shops bound strictly to session.email
         await env.DB.prepare(
-          `INSERT INTO shops (shop_id, shop_name, owner_name, owner_email, device_id, status, last_active_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'online', ?, datetime('now'))
+          `INSERT INTO shops (shop_id, shop_name, owner_name, owner_email, shop_code, device_id, status, last_active_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'online', ?, datetime('now'))
            ON CONFLICT(shop_id) DO UPDATE SET
              shop_name = excluded.shop_name,
              owner_name = CASE WHEN excluded.owner_name != '' THEN excluded.owner_name ELSE shops.owner_name END,
              owner_email = excluded.owner_email,
+             shop_code = COALESCE(shops.shop_code, excluded.shop_code),
              device_id = CASE WHEN excluded.device_id != '' THEN excluded.device_id ELSE shops.device_id END,
              status = 'online',
              last_active_at = excluded.last_active_at,
              updated_at = datetime('now')`
         )
-          .bind(shopId, shopName, resolvedOwnerName, session.email, body.device_id || '', now)
+          .bind(shopId, shopName, resolvedOwnerName, session.email, shopCode, body.device_id || '', now)
           .run()
 
         // Ensure analytics row exists
@@ -355,13 +930,34 @@ export default {
           .run()
 
         return jsonResponse(
-          { ok: true, shop_id: shopId, shop_name: shopName, owner_email: session.email, status: 'online' },
+          { ok: true, shop_id: shopId, shop_name: shopName, shop_code: shopCode, owner_email: session.email, status: 'online' },
           200,
           origin
         )
       }
 
       // Shop Heartbeat (emitted every 30s by Desktop Counter)
+      if (url.pathname === '/api/shops/upi' && request.method === 'POST') {
+        try {
+          const session = await requireShopSession(request, url, secret)
+          if (!session) return jsonResponse({ error: 'Unauthorized' }, 401, origin)
+          if (!isOwnerRole(session.role)) {
+            return jsonResponse({ error: 'Forbidden: Owner access required' }, 403, origin)
+          }
+          const body = (await request.json()) as { shop_id: string; upi_id?: string; payee_name?: string }
+          const sid = (body.shop_id || '').trim().toLowerCase()
+          if (!sid || !(await canAccessShop(env, sid, session.email, superAdminEmail))) {
+            return jsonResponse({ error: 'Forbidden' }, 403, origin)
+          }
+          await env.DB.prepare(`UPDATE shops SET upi_id = ?, payee_name = ? WHERE shop_id = ?`)
+            .bind((body.upi_id || '').trim(), (body.payee_name || '').trim(), sid)
+            .run()
+          return jsonResponse({ ok: true, shop_id: sid, upi_id: (body.upi_id || '').trim() }, 200, origin)
+        } catch (err: unknown) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'Failed to save UPI' }, 500, origin)
+        }
+      }
+
       if (url.pathname === '/api/shops/heartbeat' && request.method === 'POST') {
         const session = await requireShopSession(request, url, secret)
         if (!session) return jsonResponse({ error: 'Unauthorized' }, 401, origin)
@@ -389,7 +985,7 @@ export default {
       if (shopStatusMatch && request.method === 'GET') {
         const shopId = shopStatusMatch[1].toLowerCase()
         const shop = await env.DB.prepare(
-          `SELECT shop_id, shop_name, owner_name, status, last_active_at FROM shops WHERE shop_id = ?`
+          `SELECT shop_id, shop_name, owner_name, status, last_active_at, upi_id, payee_name FROM shops WHERE shop_id = ?`
         )
           .bind(shopId)
           .first<{ shop_id: string; shop_name: string; owner_name: string; status: string; last_active_at: number }>()
@@ -431,6 +1027,10 @@ export default {
         const r2Key = `${shopId}/${jobId}_${safeOriginalName}`
 
         // Upload to Cloudflare R2
+        const rawRetention = Number(formData.get('retention_minutes') || 30)
+        const retentionMinutes = Math.min(720, Math.max(5, Number.isFinite(rawRetention) ? rawRetention : 30))
+        const expiresAt = new Date(Date.now() + retentionMinutes * 60_000).toISOString()
+
         const fileBuffer = await file.arrayBuffer()
         await env.BUCKET.put(r2Key, fileBuffer, {
           httpMetadata: {
@@ -441,6 +1041,7 @@ export default {
             shopId,
             jobId,
             customerName,
+            expiresAt,
           },
         })
 
@@ -506,7 +1107,7 @@ export default {
             ok: true,
             job_id: jobId,
             file_key: r2Key,
-            message: 'Order uploaded successfully to AuraPrint cloud queue',
+            message: 'Order uploaded successfully to PurgePrint cloud queue',
           },
           201,
           origin
@@ -566,6 +1167,13 @@ export default {
         const object = await env.BUCKET.get(job.file_key)
         if (!object) return jsonResponse({ error: 'File expired or deleted' }, 404, origin)
 
+        const expiresAtStr = object.customMetadata?.expiresAt
+        if (expiresAtStr && Date.now() > Date.parse(expiresAtStr)) {
+          await env.BUCKET.delete(job.file_key).catch(() => {})
+          await env.DB.prepare(`DELETE FROM print_jobs WHERE id = ?`).bind(jobId).run().catch(() => {})
+          return jsonResponse({ error: 'File expired and deleted' }, 404, origin)
+        }
+
         const headers = new Headers()
         object.writeHttpMetadata(headers)
         const isPdf = job.file_name.toLowerCase().endsWith('.pdf') || (job.content_type || '').toLowerCase().includes('pdf')
@@ -609,14 +1217,19 @@ export default {
           .bind(newStatus, jobId)
           .run()
 
-        // 2. AUTO-DELETE: Purge file from Cloudflare R2 bucket immediately
-        try {
-          await env.BUCKET.delete(job.file_key)
-        } catch (e) {
-          console.warn(`R2 delete warning for ${job.file_key}:`, e)
+        // 2. If rejected, purge from R2 and D1 immediately; printed files are retained until customer-selected expiry
+        let fileDeleted = false
+        if (newStatus === 'rejected') {
+          try {
+            await env.BUCKET.delete(job.file_key)
+            await env.DB.prepare(`DELETE FROM print_jobs WHERE id = ?`).bind(jobId).run()
+            fileDeleted = true
+          } catch (e) {
+            console.warn(`R2/D1 delete warning for ${job.file_key}:`, e)
+          }
         }
 
-        return jsonResponse({ ok: true, job_id: jobId, status: newStatus, file_deleted: true }, 200, origin)
+        return jsonResponse({ ok: true, job_id: jobId, status: newStatus, file_deleted: fileDeleted }, 200, origin)
       }
 
       // Reject all pending jobs for a shop -> Purge all files from R2
@@ -697,6 +1310,97 @@ export default {
       }
 
       // Admin Analytics Data Endpoint (Requires Bearer token)
+      if (url.pathname === '/api/admin/notice' && request.method === 'POST') {
+        const authHeader = request.headers.get('Authorization') || ''
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim()
+        const session = await verifyJwt(token, secret)
+        if (!session || (session.email as string)?.toLowerCase() !== superAdminEmail) {
+          return jsonResponse({ error: 'Unauthorized: Valid admin token required' }, 401, origin)
+        }
+        try {
+          await env.DB.prepare(
+            `CREATE TABLE IF NOT EXISTS platform_notices (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              target_shop_id TEXT,
+              message TEXT NOT NULL,
+              active INTEGER DEFAULT 1,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )`
+          ).run()
+          const body = (await request.json()) as { message?: string; target_shop_id?: string | null }
+          const msg = (body.message || '').trim()
+          const target = body.target_shop_id ? body.target_shop_id.trim().toLowerCase() : null
+          if (target) {
+            await env.DB.prepare(`UPDATE platform_notices SET active = 0 WHERE target_shop_id = ?`).bind(target).run()
+          } else {
+            await env.DB.prepare(`UPDATE platform_notices SET active = 0 WHERE target_shop_id IS NULL`).run()
+          }
+          if (msg) {
+            await env.DB.prepare(`INSERT INTO platform_notices (target_shop_id, message, active) VALUES (?, ?, 1)`)
+              .bind(target, msg)
+              .run()
+          }
+          return jsonResponse({ ok: true, target_shop_id: target, message: msg }, 200, origin)
+        } catch (err: unknown) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'Failed to save notice' }, 500, origin)
+        }
+      }
+
+      if (url.pathname === '/api/admin/notices' && request.method === 'GET') {
+        const authHeader = request.headers.get('Authorization') || ''
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim()
+        const session = await verifyJwt(token, secret)
+        if (!session || (session.email as string)?.toLowerCase() !== superAdminEmail) {
+          return jsonResponse({ error: 'Unauthorized: Valid admin token required' }, 401, origin)
+        }
+        try {
+          await env.DB.prepare(
+            `CREATE TABLE IF NOT EXISTS platform_notices (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              target_shop_id TEXT,
+              message TEXT NOT NULL,
+              active INTEGER DEFAULT 1,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )`
+          ).run()
+          const { results } = await env.DB.prepare(
+            `SELECT id, target_shop_id, message, active, created_at FROM platform_notices ORDER BY id DESC LIMIT 30`
+          ).all<{ id: number; target_shop_id: string | null; message: string; active: number; created_at: string }>()
+          return jsonResponse({ ok: true, notices: results || [] }, 200, origin)
+        } catch {
+          return jsonResponse({ ok: true, notices: [] }, 200, origin)
+        }
+      }
+
+      if (url.pathname === '/api/shops/notice' && request.method === 'GET') {
+        try {
+          await env.DB.prepare(
+            `CREATE TABLE IF NOT EXISTS platform_notices (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              target_shop_id TEXT,
+              message TEXT NOT NULL,
+              active INTEGER DEFAULT 1,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )`
+          ).run()
+          const sid = (url.searchParams.get('shop_id') || '').trim().toLowerCase()
+          const row = sid
+            ? await env.DB.prepare(
+                `SELECT id, target_shop_id, message, created_at FROM platform_notices
+                 WHERE active = 1 AND (target_shop_id = ? OR target_shop_id IS NULL)
+                 ORDER BY CASE WHEN target_shop_id IS NOT NULL THEN 0 ELSE 1 END, id DESC LIMIT 1`
+              ).bind(sid).first<{ id: number; target_shop_id: string | null; message: string; created_at: string }>()
+            : await env.DB.prepare(
+                `SELECT id, target_shop_id, message, created_at FROM platform_notices
+                 WHERE active = 1 AND target_shop_id IS NULL
+                 ORDER BY id DESC LIMIT 1`
+              ).first<{ id: number; target_shop_id: string | null; message: string; created_at: string }>()
+          return jsonResponse({ ok: true, notice: row || null }, 200, origin)
+        } catch {
+          return jsonResponse({ ok: true, notice: null }, 200, origin)
+        }
+      }
+
       if (url.pathname === '/api/admin/analytics' && request.method === 'GET') {
         const authHeader = request.headers.get('Authorization') || ''
         const token = authHeader.replace(/^Bearer\s+/i, '').trim()

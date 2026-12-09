@@ -8,7 +8,8 @@ import {
   Cloud, Store, ExternalLink, Volume2, VolumeX, Sparkles, CheckCircle2,
   Lock, Unlock, LogOut, Mail, Phone, MessageSquare, Laptop, ArrowRightLeft,
   Search, RotateCw, Download, Pause, Play, Receipt, ArrowUp, IndianRupee,
-  UploadCloud, Eye, Minus, KeyRound, PanelLeftClose, PanelLeftOpen, SlidersHorizontal
+  UploadCloud, Eye, Minus, KeyRound, PanelLeftClose, PanelLeftOpen, SlidersHorizontal,
+  Users, UserPlus, Trash2, Bell
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Button } from '@/components/ui/button'
@@ -35,8 +36,21 @@ async function listen<T>(event: string, handler: (event: { payload: T }) => void
   }
   return tauriListen<T>(event, handler)
 }
-import { auraApi, getShopToken, setShopToken, clearShopToken, type ShopRecord, type CloudPrintJob } from './api/client'
+import { purgeApi, getApiBaseUrl, getShopToken, setShopToken, clearShopToken, type ShopRecord, type CloudPrintJob, type StaffMember } from './api/client'
 import { LogoLoader } from './components/LogoLoader'
+import { PurgePrintMark } from './components/PurgePrintMark'
+import { ShopLoginView } from './features/counter/ShopLoginView'
+
+function buildUpiPaymentUri(upiId: string, payeeName: string, amount: number, note?: string): string {
+  const params = new URLSearchParams({
+    pa: upiId.trim(),
+    pn: (payeeName || 'PurgePrint Shop').trim(),
+    am: Math.max(0, amount).toFixed(2),
+    cu: 'INR',
+  })
+  if (note) params.set('tn', note)
+  return `upi://pay?${params.toString()}`
+}
 
 type JobStatus = 'pending' | 'printing' | 'completed' | 'error' | 'canceled'
 type PaymentStatus = 'unpaid' | 'paid_cash' | 'paid_upi' | 'khata'
@@ -333,18 +347,44 @@ export default function App() {
 
   // Queue View Filter: 'all' | 'cloud' | 'wifi' | 'completed'
   const [queueFilter, setQueueFilter] = useState<'all' | 'cloud' | 'wifi' | 'completed'>('all')
+  const [queueDate, setQueueDate] = useState(() => new Date().toLocaleDateString('en-CA'))
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false)
+  const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('')
+  const [adminNotice, setAdminNotice] = useState<{ id: number; message: string; target_shop_id?: string | null; created_at?: string } | null>(null)
+  const [dismissedNoticeId, setDismissedNoticeId] = useState<number | null>(() => {
+    const raw = localStorage.getItem('purgeprint_dismissed_notice_id')
+    return raw ? Number(raw) : null
+  })
+  const [showNoticeHistory, setShowNoticeHistory] = useState(false)
+  const [noticeHistory, setNoticeHistory] = useState<Array<{ id: number; message: string; target_shop_id?: string | null; created_at?: string }>>(() => {
+    try {
+      const raw = localStorage.getItem('purgeprint_notice_history')
+      return raw ? JSON.parse(raw) : []
+    } catch {
+      return []
+    }
+  })
   const [cloudApiError, setCloudApiError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [isSpoolerPaused, setIsSpoolerPaused] = useState(false)
   const isSpoolerPausedRef = useRef(false)
-  const [chimeMuted, setChimeMuted] = useState<boolean>(() => localStorage.getItem('auraprint_chime_muted') === 'true')
+  const [chimeMuted, setChimeMuted] = useState<boolean>(() => localStorage.getItem('purgeprint_chime_muted') === 'true')
   const chimeMutedRef = useRef(chimeMuted)
+  const [upiQrModalJob, setUpiQrModalJob] = useState<PrintJob | null>(null)
+  const [shopUpiId, setShopUpiId] = useState<string>(() => localStorage.getItem('nearby_shop_upi_id') || '')
+  const [shopPayeeName, setShopPayeeName] = useState<string>(() => localStorage.getItem('nearby_shop_payee_name') || '')
+  const [shopPhone, setShopPhone] = useState<string>(() => localStorage.getItem('purgeprint_shop_phone') || '')
+  const [shopAddress, setShopAddress] = useState<string>(() => localStorage.getItem('purgeprint_shop_address') || '')
+  const [autoPurgeWindow, setAutoPurgeWindow] = useState<'immediate' | '5m' | '15m'>(
+    () => (localStorage.getItem('purgeprint_auto_purge') as 'immediate' | '5m' | '15m') || 'immediate'
+  )
   const [previewJob, setPreviewJob] = useState<PrintJob | null>(null)
   const [resolvedPreviewUrl, setResolvedPreviewUrl] = useState<string>('')
   const [previewLoading, setPreviewLoading] = useState<boolean>(false)
   const [previewError, setPreviewError] = useState<string>('')
   const previewIframeRef = useRef<HTMLIFrameElement>(null)
   const jobBlobCacheRef = useRef<Map<string | number, string>>(new Map())
+  const [jobThumbs, setJobThumbs] = useState<Record<string | number, string>>({})
   const [isDraggingFile, setIsDraggingFile] = useState(false)
 
   // Cache a job's file into a local Blob URL so Preview & Reprint always work even after R2 auto-deletion
@@ -356,6 +396,7 @@ export default function App() {
     if (!rawUrl) throw new Error('No document URL available')
     if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
       jobBlobCacheRef.current.set(job.id, rawUrl)
+      setJobThumbs(prev => (prev[job.id] === rawUrl ? prev : { ...prev, [job.id]: rawUrl }))
       return rawUrl
     }
 
@@ -378,6 +419,7 @@ export default function App() {
     const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (respType || 'image/jpeg') })
     const blobUrl = URL.createObjectURL(blob)
     jobBlobCacheRef.current.set(job.id, blobUrl)
+    setJobThumbs(prev => ({ ...prev, [job.id]: blobUrl }))
     return blobUrl
   }
 
@@ -467,7 +509,7 @@ export default function App() {
   // Pricing & Billing Config
   const [pricing, setPricing] = useState<PricingConfig>(() => {
     try {
-      const saved = localStorage.getItem('auraprint_pricing')
+      const saved = localStorage.getItem('purgeprint_pricing') || localStorage.getItem('auraprint_pricing')
       if (saved) return JSON.parse(saved)
     } catch {}
     return {
@@ -480,8 +522,17 @@ export default function App() {
   })
 
   // Staff Security & Cashier PIN Lock
-  const [ownerPin, setOwnerPin] = useState<string>(() => localStorage.getItem('auraprint_owner_pin') || '')
-  const [isStaffLocked, setIsStaffLocked] = useState<boolean>(() => Boolean(localStorage.getItem('auraprint_owner_pin')))
+  const hashOwnerPin = async (pin: string): Promise<string> => {
+    if (!pin) return ''
+    const data = new TextEncoder().encode(`purgeprint:${pin}`)
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data)
+    return Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('')
+  }
+  const [ownerPin, setOwnerPin] = useState<string>(() => localStorage.getItem('purgeprint_owner_pin') || '')
+  const [pinDraft, setPinDraft] = useState<string>('')
+  const [isStaffLocked, setIsStaffLocked] = useState<boolean>(() => Boolean(localStorage.getItem('purgeprint_owner_pin')))
   const [showPinPrompt, setShowPinPrompt] = useState(false)
   const [pinInput, setPinInput] = useState('')
   const [pinError, setPinError] = useState('')
@@ -499,6 +550,7 @@ export default function App() {
   // Shop Configuration, Mandatory Google OAuth & Permanent Shop ID Lock
   const [authLoading, setAuthLoading] = useState(true)
   const [authSession, setAuthSession] = useState<{ user?: { id?: string; email?: string; name?: string; picture?: string; role?: string } } | null>(null)
+  const isStaffSession = authSession?.user?.role === 'staff'
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [needsShopSetup, setNeedsShopSetup] = useState(false)
@@ -518,7 +570,39 @@ export default function App() {
 
   // Settings modal & sub-tab
   const [showSettings, setShowSettings] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<'cloud' | 'network' | 'printers' | 'firewall' | 'relay' | 'pricing'>('cloud')
+  const [settingsTab, setSettingsTab] = useState<'cloud' | 'payments' | 'pricing' | 'staff' | 'hardware'>('cloud')
+  const [staffList, setStaffList] = useState<StaffMember[]>([])
+  const [staffLoading, setStaffLoading] = useState(false)
+  const [staffError, setStaffError] = useState('')
+  const [staffBusy, setStaffBusy] = useState(false)
+  const [shopCode, setShopCode] = useState('')
+  const [copiedShopCode, setCopiedShopCode] = useState(false)
+  const [newStaffName, setNewStaffName] = useState('')
+  const [newStaffPin, setNewStaffPin] = useState('')
+
+  useEffect(() => {
+    if (!showSettings || settingsTab !== 'staff' || isStaffSession) return
+    let cancelled = false
+    setStaffLoading(true)
+    setStaffError('')
+    purgeApi
+      .listStaff(shopId || undefined)
+      .then(res => {
+        if (cancelled) return
+        setStaffList(res.staff)
+        if (res.shop_code) setShopCode(res.shop_code)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setStaffError(err instanceof Error ? err.message : 'Failed to load staff list.')
+      })
+      .finally(() => {
+        if (!cancelled) setStaffLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showSettings, settingsTab, shopId, isStaffSession])
   const [deviceName, setDeviceName] = useState<string>('')
   const [isSavingName, setIsSavingName] = useState(false)
 
@@ -747,7 +831,7 @@ export default function App() {
         status,
         message: status === 'completed' ? 'Printed' : `Cloud Order from ${customerName}`,
         printer: '',
-        file_url: status === 'pending' ? auraApi.getJobDownloadUrl(cj.id) : '',
+        file_url: status === 'pending' ? purgeApi.getJobDownloadUrl(cj.id) : '',
         channel: 'cloud',
         customer: customerName,
         color_mode: isColor ? 'color' : 'bw',
@@ -789,7 +873,7 @@ export default function App() {
     }
 
     if (!loadedFromSession) {
-      auraApi
+      purgeApi
         .fetchJobs(activeShopId, 'printed')
         .then(history => {
           const top50 = Array.isArray(history) ? history.slice(0, 50) : []
@@ -805,7 +889,7 @@ export default function App() {
 
     const fetchPendingCloudJobs = async () => {
       try {
-        const data = await auraApi.fetchJobs(activeShopId, 'pending')
+        const data = await purgeApi.fetchJobs(activeShopId, 'pending')
         setCloudApiError(null)
 
         if (data) {
@@ -875,13 +959,32 @@ export default function App() {
     if (!authSession || needsShopSetup || !activeShopId) return
 
     const sendHeartbeat = () => {
-      auraApi.sendHeartbeat(activeShopId).catch(() => {})
+      purgeApi.sendHeartbeat(activeShopId).catch(() => {})
     }
 
     sendHeartbeat()
     const hb = setInterval(sendHeartbeat, 30_000)
     return () => clearInterval(hb)
   }, [shopId, authSession?.user?.email, needsShopSetup])
+
+  useEffect(() => {
+    const activeShopId = (shopId || '').trim().toLowerCase()
+    if (!activeShopId) return
+    purgeApi
+      .fetchShopNotice(activeShopId)
+      .then(notice => {
+        setAdminNotice(notice)
+        if (notice) {
+          setNoticeHistory(prev => {
+            if (prev.some(n => n.id === notice.id)) return prev
+            const updated = [notice, ...prev].slice(0, 20)
+            localStorage.setItem('purgeprint_notice_history', JSON.stringify(updated))
+            return updated
+          })
+        }
+      })
+      .catch(() => {})
+  }, [shopId])
 
   const hydrateAuthSession = async () => {
     const token = getShopToken()
@@ -892,7 +995,7 @@ export default function App() {
       return
     }
     try {
-      const me = await auraApi.getAuthMe()
+      const me = await purgeApi.getAuthMe()
       if (!me?.ok || !me.user) {
         throw new Error('Invalid session')
       }
@@ -909,6 +1012,7 @@ export default function App() {
         setShopId(cleanId)
         setShopName(cleanName)
         setOwnerName(cleanOwner)
+        setShopCode(me.shop.shop_code || '')
         setShopLocked(true)
         setNeedsShopSetup(false)
       } else {
@@ -977,11 +1081,11 @@ export default function App() {
     try {
       if (hasTauriRuntime()) {
         const callbackUrl = await invoke<string>('start_google_oauth')
-        await openUrl(auraApi.getGoogleLoginUrl(callbackUrl))
+        await openUrl(purgeApi.getGoogleLoginUrl(callbackUrl))
       } else {
         const targetPath = window.location.pathname === '/' ? '/shop-panel' : window.location.pathname
         const redirectTo = `${window.location.origin}${targetPath}`
-        window.location.href = auraApi.getGoogleLoginUrl(redirectTo)
+        window.location.href = purgeApi.getGoogleLoginUrl(redirectTo)
       }
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Unable to start Google Sign-In')
@@ -1011,7 +1115,7 @@ export default function App() {
       const resolvedOwner = ownerName.trim() || 'Store Counter'
 
       // Save to Cloudflare D1
-      await auraApi.registerOrUpdateShop({
+      await purgeApi.registerOrUpdateShop({
         shop_id: cleanId,
         shop_name: trimmedShopName,
         owner_name: resolvedOwner,
@@ -1086,7 +1190,7 @@ export default function App() {
       setShopLocked(true)
 
       // Save to Cloudflare D1
-      await auraApi.registerOrUpdateShop({
+      await purgeApi.registerOrUpdateShop({
         shop_id: cleanId,
         shop_name: trimmedShopName,
         owner_name: ownerName.trim() || 'Store Counter',
@@ -1494,7 +1598,8 @@ export default function App() {
         </style>
       </head>
       <body>
-        <div class="center bold" style="font-size: 15px;">${shopName || 'AuraPrint Studio'}</div>
+        <div class="center bold" style="font-size: 15px;">${shopName || 'PurgePrint Studio'}</div>
+        ${shopPhone ? `<div class="center" style="font-size: 10px;">Ph: ${shopPhone}</div>` : ''}
         <div class="center" style="font-size: 11px;">Pickup Token: #${token}</div>
         <div class="line"></div>
         <div class="row"><span>Date:</span><span>${new Date().toLocaleString()}</span></div>
@@ -1506,8 +1611,12 @@ export default function App() {
         <div class="line"></div>
         <div class="row bold" style="font-size: 14px;"><span>TOTAL:</span><span>${pricing.currency}${cost.toFixed(2)}</span></div>
         <div class="row"><span>Payment:</span><span>${(job.payment_status || 'unpaid').replace('_', ' ').toUpperCase()}</span></div>
+        ${(job.payment_status || 'unpaid') === 'unpaid' && /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim()) ? (() => {
+          const upiUri = buildUpiPaymentUri(shopUpiId.trim(), shopPayeeName.trim() || shopName || 'PurgePrint Shop', cost, `PurgePrint Order #${token}`)
+          return `<div class="line"></div><div class="center bold" style="font-size: 12px; margin-bottom: 6px;">Scan to Pay ${pricing.currency}${cost.toFixed(2)}</div><div class="center" style="font-size: 10px; word-break: break-all;">${upiUri}</div>`
+        })() : ''}
         <div class="line"></div>
-        <div class="center" style="font-size: 10px; margin-top: 10px;">Thank you for printing with AuraPrint!</div>
+        <div class="center" style="font-size: 10px; margin-top: 10px;">${shopAddress || 'Thank you for printing with PurgePrint!'}</div>
         <script>window.onload = function(){ window.print(); setTimeout(function(){ window.close(); }, 300); }</script>
       </body>
       </html>
@@ -1656,7 +1765,7 @@ export default function App() {
         alert(err instanceof Error ? err.message : 'Unable to load document for printing')
         return
       }
-      await auraApi.updateJobStatus(job.cloud_job_id, 'printed').catch(() => {})
+      await purgeApi.updateJobStatus(job.cloud_job_id, 'printed').catch(() => {})
       invalidatePrintedHistoryCache()
       setJobs(prev =>
         prev.map(j =>
@@ -1685,7 +1794,7 @@ export default function App() {
       let localJobId = job.local_job_id
       if (!localJobId) {
         // 1. Download file bytes directly from Cloudflare R2
-        const uint8 = await auraApi.downloadJobBytes(job.cloud_job_id)
+        const uint8 = await purgeApi.downloadJobBytes(job.cloud_job_id)
         const bytes = Array.from(uint8)
 
         // 2. Submit to local print queue (calculates real PDF page count in Rust)
@@ -1723,7 +1832,7 @@ export default function App() {
       })
 
       // 4. Update status in Cloudflare D1 & AUTO-DELETE file from R2
-      await auraApi.updateJobStatus(job.cloud_job_id, 'printed').catch(() => {})
+      await purgeApi.updateJobStatus(job.cloud_job_id, 'printed').catch(() => {})
       invalidatePrintedHistoryCache()
 
       setJobs(prev =>
@@ -1749,7 +1858,7 @@ export default function App() {
       if (job.cloud_job_id) {
         try {
           // Cloudflare D1 update + R2 auto-delete
-          await auraApi.updateJobStatus(job.cloud_job_id, 'rejected')
+          await purgeApi.updateJobStatus(job.cloud_job_id, 'rejected')
           invalidatePrintedHistoryCache()
         } catch (e) {
           console.warn('Reject error:', e)
@@ -1836,7 +1945,7 @@ export default function App() {
     try {
       const cloudJobs = pendingList.filter(j => j.channel === 'cloud' && j.cloud_job_id)
       if (cloudJobs.length > 0) {
-        await auraApi.rejectAllPending(shopId)
+        await purgeApi.rejectAllPending(shopId)
         invalidatePrintedHistoryCache()
       }
 
@@ -1885,6 +1994,13 @@ export default function App() {
     if (queueFilter === 'cloud' && j.channel !== 'cloud') return false
     if (queueFilter === 'wifi' && j.channel === 'cloud') return false
     if (queueFilter === 'completed' && j.status !== 'completed') return false
+    if (queueDate) {
+      const d = j.created_at ? new Date(j.created_at) : new Date()
+      const yyyy = d.getFullYear()
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      const dd = String(d.getDate()).padStart(2, '0')
+      if (`${yyyy}-${mm}-${dd}` !== queueDate) return false
+    }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim()
       const token = (j.token || generatePickupToken(j.id)).toLowerCase()
@@ -1914,6 +2030,7 @@ export default function App() {
   }, [jobs, pricing])
 
   const handleOpenSettings = () => {
+    if (isStaffSession) return
     if (ownerPin && isStaffLocked) {
       setPinInput('')
       setPinError('')
@@ -1923,9 +2040,11 @@ export default function App() {
     setShowSettings(true)
   }
 
-  const handleUnlockWithPin = (e: React.FormEvent) => {
+  const handleUnlockWithPin = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (pinInput.trim() === ownerPin) {
+    const raw = pinInput.trim()
+    const hashed = await hashOwnerPin(raw)
+    if (hashed === ownerPin || raw === ownerPin) {
       setIsStaffLocked(false)
       setShowPinPrompt(false)
       setShowSettings(true)
@@ -1941,7 +2060,7 @@ export default function App() {
       <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center">
         <LogoLoader
           size={160}
-          label="Loading AuraPrint…"
+          label="Loading PurgePrint…"
           labelClassName="text-xs font-semibold text-muted-foreground uppercase tracking-wider"
         />
       </div>
@@ -1950,49 +2069,15 @@ export default function App() {
 
   if (!authSession) {
     return (
-      <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 sm:p-8 shadow-xl space-y-6">
-          <div className="flex flex-col items-center text-center space-y-3">
-            <img src="/logo.png" alt="AuraPrint" className="w-14 h-14 rounded-2xl shadow-sm object-contain bg-white p-1" />
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">AuraPrint Shop Portal</h1>
-              <p className="text-sm text-muted-foreground mt-1">
-                Sign in with your Google account to access your shop&apos;s print queue.
-              </p>
-            </div>
-          </div>
-
-          {authError && (
-            <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <Button
-            type="button"
-            onClick={handleGoogleLogin}
-            disabled={authBusy}
-            className="w-full h-11 font-semibold gap-2.5 text-sm shadow-sm"
-          >
-            {authBusy ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Waiting for Google Sign-In…
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="w-4 h-4" />
-                Continue with Google
-              </>
-            )}
-          </Button>
-
-          <p className="text-[11px] text-center text-muted-foreground leading-relaxed">
-            Each shopkeeper is strictly isolated to their own registered Shop ID row. Only jobs uploaded to your shop appear here.
-          </p>
-        </div>
-      </div>
+      <ShopLoginView
+        authError={authError}
+        authBusy={authBusy}
+        onGoogleLogin={handleGoogleLogin}
+        onTokenLogin={async token => {
+          setShopToken(token)
+          window.location.reload()
+        }}
+      />
     )
   }
 
@@ -2072,40 +2157,22 @@ export default function App() {
 
   return (
     <>
-    <div id="app-main-ui" className="min-h-screen bg-background text-foreground flex flex-col font-sans transition-colors duration-200">
-      {/* Header */}
-      <header className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-border bg-card/80 backdrop-blur-md sticky top-0 z-30">
-        <div className="flex items-center gap-2.5 sm:gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setSidebarOpen(o => !o)}
-            title={sidebarOpen ? 'Hide side menu' : 'Show side menu'}
-            aria-label={sidebarOpen ? 'Hide side menu' : 'Show side menu'}
-            className="h-9 w-9 shrink-0"
-          >
-            {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-          </Button>
-          <img src="/logo.png" alt="AuraPrint" className="w-9 h-9 rounded-xl shadow-sm object-contain bg-white p-0.5 shrink-0" />
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight">AuraPrint</h1>
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 border border-indigo-500/30 uppercase tracking-wider">
-                BETA
-              </span>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Online
-              </span>
+    <div id="app-main-ui" className={`${activePanel === 'queue' ? 'h-screen overflow-hidden' : 'min-h-screen'} bg-background text-foreground flex flex-col font-sans transition-colors duration-200`}>
+      {/* Floating Pill Header */}
+      <header className="sticky top-2.5 z-30 mx-auto w-[calc(100%-1rem)] sm:w-[calc(100%-1.5rem)] max-w-[1440px] rounded-2xl sm:rounded-full border border-border/80 bg-[#F5F0E6]/80 dark:bg-[#21252B]/80 backdrop-blur-sm shadow-lg px-3 sm:px-6 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-center sm:justify-between gap-2.5">
+        <div className="flex items-center justify-center sm:justify-start gap-2.5 sm:gap-3 w-full sm:w-auto">
+          <div className={`w-9 h-9 rounded-xl shadow-sm border p-1.5 flex items-center justify-center shrink-0 transition-colors ${theme === 'dark' ? 'bg-[#222831] border-[#3A4049] text-[#EFE8DD]' : 'bg-white border-[#E4DCCE] text-[#303841]'}`}>
+            <PurgePrintMark className="w-full h-full" />
+          </div>
+          <div className="flex flex-col items-center sm:items-start min-w-0">
+            <div className="flex items-center justify-center sm:justify-start gap-2.5">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-foreground">
+                Purge<span className="text-[#FF5722]">Print</span>
+              </h1>
             </div>
             {shopName ? (
-              <div className="text-xs text-muted-foreground truncate max-w-[340px] text-left flex items-center gap-1.5 mt-0.5">
-                <span>{shopName} {ownerName ? `(${ownerName})` : ''}</span>
-                {shopLocked && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono bg-muted px-1.5 py-0.5 rounded text-muted-foreground" title="Permanent Shop ID Locked">
-                    <Lock className="w-2.5 h-2.5" /> {shopId}
-                  </span>
-                )}
+              <div className="text-xs font-medium text-muted-foreground truncate max-w-[340px] text-center sm:text-left">
+                {shopName} {ownerName ? <span className="text-muted-foreground/75">({ownerName})</span> : null}
               </div>
             ) : (
               <button
@@ -2119,7 +2186,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1 sm:gap-1.5 w-full sm:w-auto">
           <Button
             variant={isSpoolerPaused ? 'destructive' : 'outline'}
             size="sm"
@@ -2163,188 +2230,141 @@ export default function App() {
             <HelpCircle className="w-4 h-4 text-sky-500" />
             <span className="hidden sm:inline">Help</span>
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleOpenSettings}
-            className="gap-1.5 h-9 font-medium shadow-sm"
-          >
-            {ownerPin && isStaffLocked ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <Settings className="w-4 h-4 text-primary" />}
-            <span>Settings</span>
-          </Button>
-        </div>
-      </header>
 
-      {/* WORKSPACE CONTAINER: COLLAPSIBLE SIDEBAR + FOCUSED PANEL */}
-      <div className="flex-1 flex min-h-0">
-        {/* Collapsible Left Sidebar */}
-        {sidebarOpen && (
-          <aside className="w-60 shrink-0 border-r border-border bg-card/50 flex flex-col justify-between p-3 gap-4 hidden md:flex">
-            <div className="flex flex-col gap-1">
-              <div className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
-                Counter Menu
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setActivePanel('queue')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  activePanel === 'queue'
-                    ? 'bg-[#FF5722] text-white shadow-sm'
-                    : 'text-foreground hover:bg-muted/70'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <FileText className="w-4 h-4 shrink-0" />
-                  <span>Print Queue</span>
-                </span>
-                {pendingJobs.length > 0 && (
-                  <span
-                    className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                      activePanel === 'queue' ? 'bg-white text-[#FF5722]' : 'bg-amber-500/20 text-amber-500'
-                    }`}
-                  >
-                    {pendingJobs.length}
+          {/* Notification Bell & History */}
+          <div className="relative">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setShowNoticeHistory(v => !v)}
+              className="h-9 w-9 relative shadow-sm border-border hover:border-[#FF5722]/50"
+              title="Notification History"
+            >
+              <Bell className={`w-4 h-4 ${adminNotice && adminNotice.id !== dismissedNoticeId ? 'text-[#FF5722]' : 'text-muted-foreground'}`} />
+              {adminNotice && adminNotice.id !== dismissedNoticeId && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#FF5722] animate-pulse" />
+              )}
+            </Button>
+            {showNoticeHistory && (
+              <div className="absolute right-0 mt-2 w-96 rounded-xl bg-card border border-border shadow-xl z-50 overflow-hidden">
+                <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+                  <span className="text-xs font-bold flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 text-[#FF5722]" /> Notification History
                   </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActivePanel('qr')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  activePanel === 'qr'
-                    ? 'bg-[#FF5722] text-white shadow-sm'
-                    : 'text-foreground hover:bg-muted/70'
-                }`}
-              >
-                <QrCode className="w-4 h-4 shrink-0" />
-                <span>Customer QR</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActivePanel('printers')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  activePanel === 'printers'
-                    ? 'bg-[#FF5722] text-white shadow-sm'
-                    : 'text-foreground hover:bg-muted/70'
-                }`}
-              >
-                <Printer className="w-4 h-4 shrink-0" />
-                <span>Printers &amp; Wi-Fi</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActivePanel('accounts')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  activePanel === 'accounts'
-                    ? 'bg-[#FF5722] text-white shadow-sm'
-                    : 'text-foreground hover:bg-muted/70'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <IndianRupee className="w-4 h-4 shrink-0" />
-                  <span>Daily Cash</span>
-                </span>
-                <span
-                  className={`text-xs font-mono font-bold ${
-                    activePanel === 'accounts' ? 'text-white/90' : 'text-emerald-500'
-                  }`}
-                >
-                  {pricing.currency}{dailyCashStats.total.toFixed(0)}
-                </span>
-              </button>
-            </div>
-
-            {/* Sidebar Bottom Summary */}
-            <div className="flex flex-col gap-2 pt-3 border-t border-border">
-              <div className="p-3 rounded-xl bg-muted/40 border border-border flex flex-col gap-1.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">B&amp;W Printer</span>
-                  <span className="font-semibold text-foreground truncate max-w-[110px]" title={selectedBwPrinter}>
-                    {selectedBwPrinter || 'Not set'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {noticeHistory.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoticeHistory([])
+                          localStorage.removeItem('purgeprint_notice_history')
+                          if (adminNotice) {
+                            setDismissedNoticeId(adminNotice.id)
+                            localStorage.setItem('purgeprint_dismissed_notice_id', String(adminNotice.id))
+                          }
+                        }}
+                        className="text-[11px] font-medium text-red-500 hover:text-red-600 dark:hover:text-red-400"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowNoticeHistory(false)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Color Printer</span>
-                  <span className="font-semibold text-foreground truncate max-w-[110px]" title={selectedColorPrinter || selectedBwPrinter}>
-                    {selectedColorPrinter || 'Same as B&W'}
-                  </span>
+                <div className="max-h-96 overflow-y-auto divide-y divide-border">
+                  {noticeHistory.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">No notifications yet.</div>
+                  ) : (
+                    noticeHistory.map(n => (
+                      <div key={n.id} className="p-3.5 text-xs space-y-1.5 hover:bg-muted/40">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-[#FF5722]/15 text-[#FF5722] text-[10px] font-bold">
+                            {n.target_shop_id ? 'SHOP NOTICE' : 'BROADCAST'}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {n.created_at ? new Date(n.created_at).toLocaleString() : 'Just now'}
+                          </span>
+                        </div>
+                        <p className="text-foreground leading-relaxed">{n.message}</p>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
+            )}
+          </div>
 
+          {isStaffSession ? (
+            <div className="flex items-center gap-2">
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                Staff: {authSession?.user?.name || 'Counter'}
+              </span>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setSettingsTab('pricing')
-                  handleOpenSettings()
-                }}
-                className="w-full justify-start gap-2 text-xs h-9"
+                onClick={handleSignOut}
+                className="gap-1.5 h-9 font-medium shadow-sm"
               >
-                <KeyRound className="w-3.5 h-3.5 text-brand-teal" />
-                <span>Rates &amp; Owner PIN</span>
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
               </Button>
             </div>
-          </aside>
-        )}
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleOpenSettings}
+              className="gap-1.5 h-9 font-medium shadow-sm"
+            >
+              {ownerPin && isStaffLocked ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <Settings className="w-4 h-4 text-primary" />}
+              <span>Settings</span>
+            </Button>
+          )}
+        </div>
+      </header>
 
-        {/* Main Focused Workspace */}
-        <main className="flex-1 min-w-0 flex flex-col">
-          {/* Compact Top Nav Strip when Sidebar is hidden or on mobile */}
-          <div className={`border-b border-border bg-muted/30 px-4 py-2 flex items-center gap-1.5 overflow-x-auto ${sidebarOpen ? 'md:hidden' : ''}`}>
-            <button
-              type="button"
-              onClick={() => setActivePanel('queue')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
-                activePanel === 'queue' ? 'bg-[#FF5722] text-white' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Queue</span>
-              {pendingJobs.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-bold">{pendingJobs.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActivePanel('qr')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
-                activePanel === 'qr' ? 'bg-[#FF5722] text-white' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              <span>Customer QR</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActivePanel('printers')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
-                activePanel === 'printers' ? 'bg-[#FF5722] text-white' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Printers &amp; Wi-Fi</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActivePanel('accounts')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
-                activePanel === 'accounts' ? 'bg-[#FF5722] text-white' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <IndianRupee className="w-3.5 h-3.5" />
-              <span>Daily Cash ({pricing.currency}{dailyCashStats.total.toFixed(0)})</span>
-            </button>
+      {/* Floating Admin Notice Banner */}
+      {adminNotice && adminNotice.id !== dismissedNoticeId && (
+        <div className="fixed top-16 right-4 z-40 w-80 sm:w-96 rounded-xl bg-card/95 backdrop-blur-md border border-[#FF5722]/40 shadow-xl p-3.5 flex items-start gap-3">
+          <div className="w-8 h-8 rounded-lg bg-[#FF5722]/15 border border-[#FF5722]/30 flex items-center justify-center shrink-0 mt-0.5">
+            <Bell className="w-4 h-4 text-[#FF5722]" />
           </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="px-1.5 py-0.5 rounded bg-[#FF5722] text-white text-[10px] font-bold tracking-wide">
+                {adminNotice.target_shop_id ? 'SHOP NOTICE' : 'PLATFORM NOTICE'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedNoticeId(adminNotice.id)
+                  localStorage.setItem('purgeprint_dismissed_notice_id', String(adminNotice.id))
+                }}
+                className="text-muted-foreground hover:text-foreground"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs font-medium text-foreground leading-relaxed">{adminNotice.message}</p>
+          </div>
+        </div>
+      )}
 
-          <div className="flex-1 max-w-4xl mx-auto w-full px-4 sm:px-6 py-5 flex flex-col gap-5">
+      {/* WORKSPACE CONTAINER */}
+      <div className="flex-1 flex min-h-0 relative z-10">
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <div className={`flex-1 min-h-0 w-full mx-auto px-4 sm:px-6 pt-5 pb-2 flex flex-col gap-4 max-w-[1600px] ${activePanel === 'queue' ? 'overflow-hidden' : ''}`}>
             {/* PANEL 1: PRINT QUEUE (DEFAULT FOCUSED VIEW) */}
             {activePanel === 'queue' && (
               <section
-                className={`flex flex-col gap-4 rounded-2xl transition-colors ${isDraggingFile ? 'ring-2 ring-[#FF5722] bg-[#FF5722]/5 p-2' : ''}`}
+                className={`flex-1 min-h-0 flex flex-col gap-4 rounded-2xl transition-colors ${isDraggingFile ? 'ring-2 ring-[#FF5722] bg-[#FF5722]/5 p-2' : ''}`}
                 onDragOver={e => {
                   e.preventDefault()
                   setIsDraggingFile(true)
@@ -2365,8 +2385,8 @@ export default function App() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <label className="cursor-pointer inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-border bg-card hover:bg-muted/60 text-xs font-semibold transition-colors shadow-sm">
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap overflow-x-auto whitespace-nowrap w-full sm:w-auto pb-0.5 sm:pb-0">
+                    <label className="cursor-pointer inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-border bg-card hover:bg-muted/60 text-[11px] sm:text-xs font-semibold transition-colors shadow-sm shrink-0">
                       <UploadCloud className="w-4 h-4 text-[#FF5722]" />
                       <span>Add Walk-In File</span>
                       <input
@@ -2381,12 +2401,38 @@ export default function App() {
                       />
                     </label>
 
+                    <label className="relative inline-flex items-center gap-1.5 sm:gap-2 h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-border bg-card text-[11px] sm:text-xs font-semibold text-foreground shadow-sm cursor-pointer hover:bg-muted/60 shrink-0">
+                      <span className="font-mono">{queueDate ? queueDate.split('-').reverse().join('/') : 'dd/mm/yyyy'}</span>
+                      <input
+                        type="date"
+                        value={queueDate}
+                        onChange={e => setQueueDate(e.target.value)}
+                        title="Filter queue by date (dd/mm/yyyy)"
+                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                      />
+                    </label>
+
+                    {jobs.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setDeleteAllConfirmText('')
+                          setShowDeleteAllModal(true)
+                        }}
+                        className="h-8 sm:h-9 px-2.5 sm:px-3 text-[11px] sm:text-xs border-red-500/30 text-red-500 hover:bg-red-500/10 font-semibold gap-1 sm:gap-1.5 rounded-xl shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Delete All
+                      </Button>
+                    )}
+
                     {pendingJobs.length > 0 && (
                       <Button
                         size="sm"
                         onClick={handleRejectAllPending}
                         disabled={isRejectingAll}
-                        className="h-9 px-3.5 text-xs bg-red-600 hover:bg-red-700 text-white font-semibold gap-1.5 shadow-sm rounded-xl"
+                        className="h-8 sm:h-9 px-2.5 sm:px-3.5 text-[11px] sm:text-xs bg-red-600 hover:bg-red-700 text-white font-semibold gap-1 sm:gap-1.5 shadow-sm rounded-xl shrink-0"
                       >
                         <X className="w-3.5 h-3.5" />
                         {isRejectingAll ? 'Clearing…' : `Reject All (${pendingJobs.length})`}
@@ -2466,238 +2512,247 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-3">
-                    {filteredJobs.map(job => {
-                      const targetPrinter = getJobPrinter(job.color_mode)
-                      const pickupToken = job.token || generatePickupToken(job.id)
-                      const jobCost = calculateJobCost(job, pricing)
-                      const payStatus = job.payment_status || 'unpaid'
-                      const isExpanded = Boolean(expandedJobOptions[job.id])
+                  <div className="flex-1 min-h-0 flex flex-col rounded-3xl border border-slate-200/80 dark:border-slate-700/80 bg-card/40 overflow-hidden">
+                    <div className="flex-1 min-h-0 overflow-y-auto p-4 queue-scroll">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+                      {filteredJobs.map(job => {
+                        const targetPrinter = getJobPrinter(job.color_mode)
+                        const pickupToken = job.token || generatePickupToken(job.id)
+                        const jobCost = calculateJobCost(job, pricing)
+                        const isImage =
+                          /^(png|jpe?g|webp|gif|bmp)$/i.test(job.format || '') ||
+                          /\.(png|jpe?g|webp|gif|bmp)$/i.test(job.name || '')
+                        const thumbUrl =
+                          jobThumbs[job.id] ||
+                          jobBlobCacheRef.current.get(job.id) ||
+                          (job.file_url && (job.file_url.startsWith('blob:') || job.file_url.startsWith('data:'))
+                            ? job.file_url
+                            : '')
+                        const fullTitle = job.customer ? `${job.customer} — ${job.name}` : job.name
 
-                      const nextPaymentStatus = (): PaymentStatus => {
-                        if (payStatus === 'unpaid') return 'paid_cash'
-                        if (payStatus === 'paid_cash') return 'paid_upi'
-                        if (payStatus === 'paid_upi') return 'khata'
-                        return 'unpaid'
-                      }
+                        const statusColors: Record<JobStatus, string> = {
+                          pending: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300 border border-yellow-500/30',
+                          printing: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30',
+                          completed: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
+                          error: 'bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/30',
+                          canceled: 'bg-slate-200/80 text-slate-600 dark:bg-muted dark:text-muted-foreground border border-border/50',
+                        }
+                        const statusText: Record<JobStatus, string> = {
+                          pending: 'Pending',
+                          printing: 'Printing…',
+                          completed: 'Printed',
+                          error: 'Failed',
+                          canceled: 'Rejected',
+                        }
 
-                      const payLabel: Record<PaymentStatus, string> = {
-                        unpaid: 'Unpaid',
-                        paid_cash: 'Paid Cash',
-                        paid_upi: 'Paid UPI',
-                        khata: 'Credit',
-                      }
-
-                      const payStyle: Record<PaymentStatus, string> = {
-                        unpaid: 'bg-amber-500/15 text-amber-500 border-amber-500/30',
-                        paid_cash: 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30',
-                        paid_upi: 'bg-brand-teal/15 text-brand-teal border-brand-teal/30',
-                        khata: 'bg-sky-500/15 text-sky-500 border-sky-500/30',
-                      }
-
-                      return (
-                        <div
-                          key={job.id}
-                          className="bg-card border border-border rounded-2xl p-4 flex flex-col gap-3 shadow-sm"
-                        >
-                          {/* Main Row: Token, File, Customer, Price & Status */}
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewJob(job)}
-                                title="Preview Document"
-                                className="w-12 h-12 rounded-xl bg-muted/70 hover:bg-muted flex flex-col items-center justify-center shrink-0 transition-colors border border-border"
-                              >
-                                <span className="text-[10px] font-mono font-bold text-[#FF5722]">#{pickupToken}</span>
-                                <FileText className="w-4 h-4 text-foreground mt-0.5" />
-                              </button>
-
-                              <div className="flex flex-col min-w-0">
-                                <span className="font-bold text-sm sm:text-base truncate text-foreground">
-                                  {job.customer ? `${job.customer} — ` : ''}{job.name}
-                                </span>
-                                <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground mt-0.5">
-                                  <span>{job.pages || 1} page(s)</span>
-                                  <span>{job.copies || 1} copy</span>
-                                  <span className="font-medium text-foreground">
-                                    {job.color_mode === 'color' ? 'Color' : 'B&W'}
+                        return (
+                          <div
+                            key={job.id}
+                            className="group rounded-3xl border border-slate-200/80 dark:border-border/80 bg-white dark:bg-card hover:shadow-md hover:border-slate-300 dark:hover:border-border transition-all p-2.5 flex flex-col justify-between gap-2 min-w-0 overflow-hidden"
+                          >
+                            {/* 1. Compact Preview Box */}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewJob(job)}
+                              title="Click to preview full file"
+                              className="relative h-28 w-full rounded-2xl overflow-hidden bg-slate-100 dark:bg-muted/60 border border-slate-200/60 dark:border-border/60 flex flex-col items-center justify-center transition-transform active:scale-[0.99] group/thumb shrink-0"
+                            >
+                              {isImage && thumbUrl ? (
+                                <img
+                                  src={thumbUrl}
+                                  alt={job.name}
+                                  className="w-full h-full object-contain bg-black/5"
+                                  loading="lazy"
+                                />
+                              ) : thumbUrl ? (
+                                <iframe
+                                  src={`${thumbUrl}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
+                                  title={job.name}
+                                  className="w-full h-full border-0 pointer-events-none bg-white"
+                                />
+                              ) : (
+                                <div className="flex flex-col items-center justify-center gap-1 p-2 text-center">
+                                  <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/90 dark:bg-background/90 text-slate-500 dark:text-muted-foreground border border-slate-200/70 dark:border-border/60">
+                                    {(job.format || 'PDF').slice(0, 4)}
                                   </span>
-                                  {targetPrinter && (
-                                    <span className="truncate max-w-[140px]">Printer: {targetPrinter}</span>
-                                  )}
+                                  <FileText className="w-7 h-7 text-slate-400 dark:text-muted-foreground/70" />
+                                  <span className="text-[10px] font-medium text-slate-500 dark:text-muted-foreground">
+                                    {job.pages || 1} {Number(job.pages || 1) === 1 ? 'page' : 'pages'}
+                                  </span>
                                 </div>
-                              </div>
-                            </div>
-
-                            <div className="flex flex-col items-end gap-1.5 shrink-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-sm font-black font-mono text-foreground">
-                                  {pricing.currency}{jobCost.toFixed(0)}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => updateJobField(job.id, { payment_status: nextPaymentStatus() })}
-                                  title="Tap to change payment status"
-                                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border cursor-pointer transition-transform active:scale-95 ${payStyle[payStatus]}`}
-                                >
-                                  {payLabel[payStatus]}
-                                </button>
-                              </div>
-                              <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${statusStyle[job.status]}`}>
-                                {statusLabel[job.status]}
+                              )}
+                              <span className="absolute top-1.5 left-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-white/90 dark:bg-background/90 text-[#FF5722] border border-slate-200/60 dark:border-border/60 shadow-sm">
+                                #{pickupToken}
                               </span>
-                            </div>
-                          </div>
+                              <span className="absolute top-1.5 right-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-[#21252B]/90 text-white shadow-sm">
+                                {pricing.currency}{jobCost.toFixed(0)}
+                              </span>
+                              <span className={`absolute bottom-1.5 right-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full backdrop-blur-md shadow-sm ${statusColors[job.status]}`}>
+                                {statusText[job.status]}
+                              </span>
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/thumb:opacity-100 transition-opacity flex items-center justify-center">
+                                <span className="inline-flex items-center gap-1 bg-white/95 dark:bg-background/95 text-[#21252B] dark:text-foreground text-[11px] font-semibold px-2.5 py-1 rounded-full shadow">
+                                  <Eye className="w-3 h-3" /> Full Preview
+                                </span>
+                              </div>
+                            </button>
 
-                          {/* Collapsible Print Customization Drawer (Clean by default for laymen) */}
-                          {job.status === 'pending' && isExpanded && (
-                            <div className="flex flex-wrap items-center gap-2 bg-muted/40 border border-border rounded-xl px-3 py-2.5 text-xs">
-                              <div className="flex items-center gap-1 bg-background border border-border rounded-lg px-1.5 py-1">
-                                <span className="text-muted-foreground mr-1">Copies:</span>
+                            {/* 2. Typography Block */}
+                            <div className="min-w-0 px-0.5">
+                              <div
+                                className="text-[12.5px] font-semibold text-[#21252B] dark:text-foreground leading-tight truncate"
+                                title={fullTitle}
+                              >
+                                {fullTitle}
+                              </div>
+                              <div className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground leading-none mt-1 truncate">
+                                {job.pages || 1} pg • {job.copies || 1} {Number(job.copies || 1) === 1 ? 'copy' : 'copies'} •{' '}
+                                <span className={job.color_mode === 'color' ? 'text-indigo-500 font-semibold' : ''}>
+                                  {job.color_mode === 'color' ? 'Color' : 'B&W'}
+                                </span>
+                                {targetPrinter ? ` • ${targetPrinter}` : ''}
+                              </div>
+                            </div>
+
+                            {/* 3. Inline Print Controls */}
+                            {job.status === 'pending' && (
+                              <div className="flex items-center gap-1 min-w-0">
+                                <div className="h-7 rounded-full border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted/50 text-[11px] font-semibold inline-flex items-center px-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateJobField(job.id, { copies: Math.max(1, (job.copies || 1) - 1) })}
+                                    className="p-0.5 hover:bg-white dark:hover:bg-background rounded-full"
+                                    aria-label="Decrease copies"
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <span className="font-mono px-1.5 min-w-[1.1rem] text-center">{job.copies || 1}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateJobField(job.id, { copies: Math.min(99, (job.copies || 1) + 1) })}
+                                    className="p-0.5 hover:bg-white dark:hover:bg-background rounded-full"
+                                    aria-label="Increase copies"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
+
                                 <button
                                   type="button"
-                                  onClick={() => updateJobField(job.id, { copies: Math.max(1, (job.copies || 1) - 1) })}
-                                  className="p-0.5 hover:bg-muted rounded"
+                                  onClick={() => updateJobField(job.id, { color_mode: job.color_mode === 'color' ? 'bw' : 'color' })}
+                                  className={`h-7 px-2 rounded-full text-[11px] font-medium border transition-colors shrink-0 ${
+                                    job.color_mode === 'color'
+                                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30'
+                                      : 'bg-slate-50 dark:bg-muted/50 text-[#21252B] dark:text-foreground border-slate-200 dark:border-border hover:bg-slate-100 dark:hover:bg-muted'
+                                  }`}
                                 >
-                                  <Minus className="w-3.5 h-3.5" />
+                                  {job.color_mode === 'color' ? 'Color' : 'B&W'}
                                 </button>
-                                <span className="font-mono font-bold px-1.5">{job.copies || 1}</span>
+
                                 <button
                                   type="button"
-                                  onClick={() => updateJobField(job.id, { copies: Math.min(99, (job.copies || 1) + 1) })}
-                                  className="p-0.5 hover:bg-muted rounded"
+                                  onClick={() =>
+                                    updateJobField(job.id, {
+                                      duplex: job.duplex === 'duplexlong' ? 'simplex' : 'duplexlong',
+                                    })
+                                  }
+                                  className={`h-7 px-2 rounded-full text-[11px] font-medium border transition-colors truncate min-w-0 ${
+                                    job.duplex === 'duplexlong' || job.duplex === 'duplexshort'
+                                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                                      : 'bg-slate-50 dark:bg-muted/50 text-[#21252B] dark:text-foreground border-slate-200 dark:border-border hover:bg-slate-100 dark:hover:bg-muted'
+                                  }`}
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  {job.duplex === 'duplexlong' || job.duplex === 'duplexshort' ? '2-Sided' : '1-Sided'}
+                                </button>
+                              </div>
+                            )}
+
+                            {/* 4. Two-Tier Action Footer */}
+                            <div className="flex flex-col gap-1.5 mt-auto">
+                              {/* Utility Micro-Bar */}
+                              <div className="grid grid-cols-4 gap-1 pt-1 border-t border-slate-100 dark:border-border/50">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewJob(job)}
+                                  title="Preview"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
+                                >
+                                  <Eye className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">Preview</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewJob(job)}
+                                  title="Customize & Preview"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
+                                >
+                                  <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setUpiQrModalJob(job)}
+                                  title="Show UPI QR"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-[#FF5722]/10 hover:bg-[#FF5722]/20 text-[#FF5722] flex items-center justify-center gap-1 min-w-0 px-1"
+                                >
+                                  <QrCode className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">UPI</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintReceipt(job)}
+                                  title="Receipt"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
+                                >
+                                  <Receipt className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">Bill</span>
                                 </button>
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateJobField(job.id, { color_mode: job.color_mode === 'color' ? 'bw' : 'color' })
-                                }
-                                className={`px-2.5 py-1.5 rounded-lg font-semibold border transition-colors ${
-                                  job.color_mode === 'color'
-                                    ? 'bg-indigo-500/15 text-indigo-500 border-indigo-500/30'
-                                    : 'bg-background text-foreground border-border'
-                                }`}
-                              >
-                                {job.color_mode === 'color' ? 'Color Print' : 'B&W Print'}
-                              </button>
-
-                              <select
-                                value={job.duplex || 'simplex'}
-                                onChange={e => updateJobField(job.id, { duplex: e.target.value as DuplexMode })}
-                                className="bg-background border border-border rounded-lg px-2.5 py-1.5 font-semibold outline-none cursor-pointer"
-                              >
-                                <option value="simplex">1-Sided</option>
-                                <option value="duplexlong">2-Sided (Long Edge)</option>
-                                <option value="duplexshort">2-Sided (Short Edge)</option>
-                              </select>
-
-                              <input
-                                type="text"
-                                value={job.page_range || ''}
-                                onChange={e => updateJobField(job.id, { page_range: e.target.value })}
-                                placeholder="Pages (e.g. 1-5)"
-                                className="bg-background border border-border rounded-lg px-2.5 py-1.5 font-mono text-xs w-32 outline-none focus:ring-1 focus:ring-primary"
-                              />
-
-                              <button
-                                type="button"
-                                onClick={() => updateJobField(job.id, { rotation: ((job.rotation || 0) + 90) % 360 })}
-                                className="inline-flex items-center gap-1 bg-background border border-border rounded-lg px-2.5 py-1.5 font-semibold hover:bg-muted"
-                              >
-                                <RotateCw className="w-3.5 h-3.5" />
-                                <span>{job.rotation || 0}°</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleMoveJobToTop(job.id)}
-                                className="ml-auto inline-flex items-center gap-1 bg-background border border-border rounded-lg px-2.5 py-1.5 font-semibold hover:bg-muted text-muted-foreground hover:text-foreground"
-                              >
-                                <ArrowUp className="w-3.5 h-3.5" /> Priority Top
-                              </button>
-                            </div>
-                          )}
-
-                          {/* Bottom Action Bar */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50">
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setPreviewJob(job)}
-                                className="gap-1.5 h-8 text-xs text-muted-foreground hover:text-foreground"
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Preview
-                              </Button>
-
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handlePrintReceipt(job)}
-                                className="gap-1.5 h-8 text-xs text-muted-foreground hover:text-foreground"
-                              >
-                                <Receipt className="w-3.5 h-3.5" /> Receipt
-                              </Button>
-
+                              {/* Primary Decision Row */}
                               {job.status === 'pending' && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => setPreviewJob(job)}
-                                  className="gap-1.5 h-8 text-xs border-border hover:border-[#FF5722] hover:text-[#FF5722]"
-                                >
-                                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                                  <span>Customize &amp; Preview</span>
-                                </Button>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              {(job.status === 'completed' || job.status === 'error') && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => handleReprintJob(job)}
-                                  className="h-8 text-xs border-brand-teal/40 text-brand-teal hover:bg-brand-teal/10 gap-1.5 font-semibold"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5" /> Reprint
-                                </Button>
-                              )}
-
-                              {job.status === 'pending' && (
-                                <>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
                                     onClick={() => handleRejectJob(job)}
-                                    className="text-red-500 hover:text-red-600 hover:bg-red-500/10 border-red-500/20 h-8 text-xs"
+                                    className="h-8 px-2.5 rounded-full text-[11px] font-semibold text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-500/10 dark:hover:bg-red-500/20 dark:text-red-400 border border-red-200/70 dark:border-red-500/30 shrink-0 inline-flex items-center justify-center gap-1"
                                   >
-                                    <X className="w-3.5 h-3.5 mr-1" /> Reject
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
+                                    <X className="w-3 h-3" />
+                                    <span>Reject</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() =>
                                       job.channel === 'cloud'
                                         ? handleAcceptCloudJob(job)
                                         : handleAcceptLocalJob(job)
                                     }
-                                    className="h-8 px-4 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-semibold rounded-lg shadow-sm"
+                                    className="flex-1 h-8 px-3 rounded-full text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm flex items-center justify-center gap-1 whitespace-nowrap min-w-0"
                                   >
-                                    <Check className="w-3.5 h-3.5" /> Accept &amp; Print
-                                  </Button>
-                                </>
+                                    <Check className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">Accept &amp; Print</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {(job.status === 'completed' || job.status === 'error') && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReprintJob(job)}
+                                    className="flex-1 h-8 px-3 rounded-full text-[11px] font-semibold border border-brand-teal/40 text-brand-teal hover:bg-brand-teal/10 flex items-center justify-center gap-1 whitespace-nowrap"
+                                  >
+                                    <RefreshCw className="w-3 h-3 shrink-0" />
+                                    <span>Reprint</span>
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
-                        </div>
-                      )
-                    })}
+                        )
+                      })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </section>
@@ -2851,7 +2906,7 @@ export default function App() {
                   <div className="flex flex-col gap-2">
                     <HostOption
                       title="This PC (Share local printer over Wi-Fi / LAN)"
-                      subtitle={`Broadcasting as '${deviceName || 'AuraPrint'}' at ${wirelessIppUrl}`}
+                      subtitle={`Broadcasting as '${deviceName || 'PurgePrint'}' at ${wirelessIppUrl}`}
                       selected={!relayStatus.forwarding}
                       disabled={isSavingRelay}
                       onSelect={() => selectRelayHost('')}
@@ -2980,6 +3035,16 @@ export default function App() {
                             <span className="font-mono font-bold text-sm">
                               {pricing.currency}{calculateJobCost(job, pricing).toFixed(0)}
                             </span>
+                            {(job.payment_status || 'unpaid') === 'unpaid' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setUpiQrModalJob(job)}
+                                className="h-7 px-2 text-[11px] border-[#FF5722]/40 text-[#FF5722] hover:bg-[#FF5722]/10"
+                              >
+                                Show UPI QR
+                              </Button>
+                            )}
                             <Button size="sm" variant="outline" onClick={() => handlePrintReceipt(job)} className="h-7 px-2 text-[11px]">
                               Receipt
                             </Button>
@@ -2993,6 +3058,74 @@ export default function App() {
                 </div>
               </section>
             )}
+          </div>
+
+          {/* Floating Bottom Navigation Dock */}
+          <div className="sticky bottom-4 sm:bottom-5 z-30 mx-auto mt-4 mb-4 sm:mb-5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl sm:rounded-full border border-border/80 bg-card/80 dark:bg-card/75 backdrop-blur-xl shadow-xl flex items-center justify-between sm:justify-center gap-1 sm:gap-1.5 w-[calc(100%-1rem)] sm:w-fit max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-2rem)] overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setActivePanel('queue')}
+              className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1 sm:gap-1.5 shrink-0 transition-colors ${
+                activePanel === 'queue'
+                  ? 'bg-[#FF5722] text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <FileText className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>Queue</span>
+              {pendingJobs.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-bold">
+                  {pendingJobs.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePanel('qr')}
+              className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1 sm:gap-1.5 shrink-0 transition-colors ${
+                activePanel === 'qr'
+                  ? 'bg-[#FF5722] text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <QrCode className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>Counter &amp; Printers</span>
+            </button>
+            {!isStaffSession && (
+              <button
+                type="button"
+                onClick={() => setActivePanel('accounts')}
+                className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1 sm:gap-1.5 shrink-0 transition-colors ${
+                  activePanel === 'accounts'
+                    ? 'bg-[#FF5722] text-white shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <IndianRupee className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <span>Collections ({pricing.currency}{dailyCashStats.total.toFixed(0)})</span>
+              </button>
+            )}
+            <div className="h-4 w-px bg-border mx-1 shrink-0 hidden sm:block" />
+            <button
+              type="button"
+              onClick={() => setActivePanel('qr')}
+              title={`B&W Printer: ${getJobPrinter('bw') || 'Not set by owner'}`}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-muted/50 border border-border/60 text-[11px] shrink-0 hover:border-[#FF5722]/50"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${getJobPrinter('bw') ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              <span className="font-semibold">B&amp;W:</span>
+              <span className="text-muted-foreground max-w-[90px] truncate">{getJobPrinter('bw') || 'Not Set'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePanel('qr')}
+              title={`Color Printer: ${getJobPrinter('color') || 'Not set by owner'}`}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-muted/50 border border-border/60 text-[11px] shrink-0 hover:border-[#FF5722]/50"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${getJobPrinter('color') ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              <span className="font-semibold">Color:</span>
+              <span className="text-muted-foreground max-w-[90px] truncate">{getJobPrinter('color') || 'Not Set'}</span>
+            </button>
           </div>
         </main>
       </div>
@@ -3170,70 +3303,90 @@ export default function App() {
         </div>
       )}
 
-      {/* Settings Modal (Organized & Clean) */}
+      {/* Owner Settings Modal (Fixed-Size PurgePrint Layout) */}
       {showSettings && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setShowSettings(false)}>
-          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[88vh]" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-4 border-b border-border">
-              <div className="flex items-center gap-2">
-                <Settings className="w-5 h-5 text-primary" />
-                <h2 className="text-base font-semibold">Settings &amp; Configuration</h2>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-md p-4"
+          onClick={() => setShowSettings(false)}
+        >
+          <div
+            className="bg-card border border-border/80 rounded-2xl shadow-2xl w-[92vw] max-w-4xl h-[82vh] max-h-[760px] overflow-hidden flex flex-col"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Sticky Header */}
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-border/80 bg-card">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#FF5722]/10 border border-[#FF5722]/20 flex items-center justify-center shrink-0">
+                  <Settings className="w-4 h-4 text-[#FF5722]" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-foreground tracking-tight truncate">Owner Settings</h2>
+                  <p className="text-[11px] text-muted-foreground truncate">
+                    Configure shop profile, payments &amp; UPI, pricing, staff PINs &amp; printers
+                  </p>
+                </div>
               </div>
-              <Button variant="ghost" size="icon" onClick={() => setShowSettings(false)} className="h-8 w-8">
-                <X className="w-4 h-4" />
-              </Button>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 ${cloudApiError ? 'bg-red-500/10 text-red-500 border-red-500/20' : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${cloudApiError ? 'bg-red-500' : 'bg-emerald-500'}`} />
+                  Cloud Sync: {cloudApiError ? 'Offline' : 'Connected'}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShowSettings(false)}
+                  className="h-8 w-8 rounded-xl hover:bg-muted"
+                  aria-label="Close settings"
+                >
+                  <X className="w-4 h-4" />
+                </Button>
+              </div>
             </div>
 
-            {/* Settings Tabs */}
-            <div className="flex border-b border-border bg-muted/40 px-3 pt-2 gap-1 overflow-x-auto">
-              <button
-                type="button"
-                onClick={() => setSettingsTab('cloud')}
-                className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${settingsTab === 'cloud' ? 'border-[#FF5722] text-[#FF5722] bg-card' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              >
-                <Cloud className="w-3.5 h-3.5" /> Cloud SaaS &amp; Shop ID
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsTab('network')}
-                className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${settingsTab === 'network' ? 'border-primary text-primary bg-card' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              >
-                <Network className="w-3.5 h-3.5" /> Wi-Fi LAN
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsTab('firewall')}
-                className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${settingsTab === 'firewall' ? 'border-primary text-primary bg-card' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5" /> Firewall
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsTab('printers')}
-                className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${settingsTab === 'printers' ? 'border-primary text-primary bg-card' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              >
-                <Printer className="w-3.5 h-3.5" /> Printers
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsTab('pricing')}
-                className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${settingsTab === 'pricing' ? 'border-[#FF5722] text-[#FF5722] bg-card' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              >
-                <IndianRupee className="w-3.5 h-3.5" /> Pricing &amp; PIN
-              </button>
-            </div>
+            {/* Body: Fixed Left Sidebar + Scrollable Content */}
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+              {/* Fixed Left Sidebar */}
+              <aside className="w-full md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-border/80 bg-muted/30 p-3 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto">
+                {[
+                  { id: 'cloud' as const, label: 'Shop Profile', icon: Cloud },
+                  { id: 'payments' as const, label: 'Payments & UPI', icon: QrCode },
+                  { id: 'pricing' as const, label: 'Pricing & Security', icon: IndianRupee },
+                  { id: 'staff' as const, label: 'Staff PINs', icon: Users },
+                  { id: 'hardware' as const, label: 'Printers & Network', icon: Printer },
+                ].map(tab => {
+                  const Icon = tab.icon
+                  const isActive = settingsTab === tab.id
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSettingsTab(tab.id)}
+                      className={`px-3 py-2.5 text-xs font-semibold rounded-xl transition-all flex items-center gap-2.5 whitespace-nowrap cursor-pointer border ${
+                        isActive
+                          ? 'bg-[#21252B] text-white border-[#21252B] shadow-sm'
+                          : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FF5722]' : ''}`} />
+                      <span>{tab.label}</span>
+                    </button>
+                  )
+                })}
+              </aside>
 
-            <div className="p-5 flex-1 overflow-y-auto flex flex-col gap-4 text-xs">
+              {/* Scrollable Inner Content Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-6 flex flex-col gap-5 text-xs">
               {/* Tab: Cloud SaaS */}
               {settingsTab === 'cloud' && (
                 <div className="flex flex-col gap-4">
-                  <div className="p-3.5 bg-brand-teal/10 border border-brand-teal/20 rounded-xl flex items-center justify-between">
+                  <div className="p-3.5 bg-muted/40 border border-border/80 rounded-xl flex items-center justify-between">
                     <div>
-                      <span className="font-bold text-brand-teal text-xs block">Cloudflare Edge Architecture Status</span>
+                      <span className="font-bold text-foreground text-xs block">Cloudflare Edge Architecture Status</span>
                       <span className="text-[11px] text-muted-foreground">Workers API + D1 SQLite + R2 Storage</span>
                     </div>
-                    <span className="text-xs font-bold text-emerald-500 bg-emerald-500/15 px-2 py-0.5 rounded-full">
-                      Connected 🟢
+                    <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 ${cloudApiError ? 'bg-red-500/10 text-red-500 border-red-500/20' : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${cloudApiError ? 'bg-red-500' : 'bg-emerald-500'}`} />
+                      {cloudApiError ? 'Offline' : 'Connected'}
                     </span>
                   </div>
 
@@ -3265,16 +3418,46 @@ export default function App() {
                     </span>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="font-semibold text-foreground text-xs">Shop Name</label>
+                      <Input
+                        value={shopName}
+                        onChange={e => {
+                          const val = e.target.value
+                          setShopName(val)
+                          localStorage.setItem('nearby_shop_name', val)
+                        }}
+                        className="text-xs"
+                        placeholder="e.g. Surya Xerox & Print"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label className="font-semibold text-foreground text-xs">Shop Phone Number</label>
+                      <Input
+                        value={shopPhone}
+                        onChange={e => {
+                          const val = e.target.value
+                          setShopPhone(val)
+                          localStorage.setItem('purgeprint_shop_phone', val)
+                        }}
+                        className="text-xs font-mono"
+                        placeholder="e.g. +91 98765 43210"
+                      />
+                    </div>
+                  </div>
+
                   <div className="flex flex-col gap-1.5">
-                    <label className="font-semibold text-foreground text-xs">Shop Name</label>
+                    <label className="font-semibold text-foreground text-xs">Shop Address / Receipt Footer Note</label>
                     <Input
-                      value={shopName}
+                      value={shopAddress}
                       onChange={e => {
                         const val = e.target.value
-                        setShopName(val)
-                        localStorage.setItem('nearby_shop_name', val)
+                        setShopAddress(val)
+                        localStorage.setItem('purgeprint_shop_address', val)
                       }}
                       className="text-xs"
+                      placeholder="e.g. Main Road, Near College Gate · Thank you!"
                     />
                   </div>
 
@@ -3285,25 +3468,34 @@ export default function App() {
                         <Lock className="w-2.5 h-2.5" /> Locked
                       </span>
                     </div>
-                    <Input
-                      value={PERMANENT_PUBLIC_URL}
-                      disabled
-                      className="font-mono text-xs opacity-70 cursor-not-allowed"
-                    />
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={PERMANENT_PUBLIC_URL}
+                        disabled
+                        className="font-mono text-xs opacity-70 cursor-not-allowed flex-1"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleCopyLink}
+                        className="h-9 px-3 text-xs gap-1.5 shrink-0 rounded-xl"
+                      >
+                        {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedLink ? 'Copied' : 'Copy'}</span>
+                      </Button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 mt-1">
-                    <Button
-                      onClick={handleSaveShop}
-                      disabled={isSavingShop}
-                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs"
-                    >
-                      {isSavingShop ? 'Saving…' : 'Save & Sync Shop Info'}
-                    </Button>
+                  <div className="pt-3 border-t border-border/80 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-semibold text-foreground text-xs block">Account Session</span>
+                      <span className="text-[11px] text-muted-foreground">Sign out of this shopkeeper session on this counter</span>
+                    </div>
                     <Button
                       variant="outline"
                       onClick={handleSignOut}
-                      className="text-red-500 hover:text-red-600 hover:bg-red-500/10 border-red-500/20 text-xs gap-1.5"
+                      className="text-red-500 hover:text-red-600 hover:bg-red-500/10 border-red-500/20 text-xs gap-1.5 rounded-xl shrink-0"
                     >
                       <LogOut className="w-3.5 h-3.5" /> Sign Out
                     </Button>
@@ -3311,9 +3503,111 @@ export default function App() {
                 </div>
               )}
 
-              {/* Tab: Wi-Fi LAN */}
-              {settingsTab === 'network' && (
+              {/* Tab: Payments & UPI */}
+              {settingsTab === 'payments' && (() => {
+                const isValidVpa = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim())
+                return (
                 <div className="flex flex-col gap-4">
+                  <div className="p-3.5 bg-muted/40 border border-border/80 rounded-xl flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-foreground text-xs block">Dynamic UPI QR Status</span>
+                      <span className="text-[11px] text-muted-foreground">Used on Counter QR modal, Customer Portal &amp; printed receipts</span>
+                    </div>
+                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${isValidVpa ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border-amber-500/20'}`}>
+                      {isValidVpa ? 'Active' : 'Not Configured'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="font-semibold text-foreground text-xs">Shop UPI ID (VPA)</label>
+                    <Input
+                      value={shopUpiId}
+                      onChange={e => {
+                        const v = e.target.value
+                        setShopUpiId(v)
+                        localStorage.setItem('nearby_shop_upi_id', v)
+                      }}
+                      placeholder="e.g. suryaxerox@okaxis"
+                      className="h-9 text-xs font-mono"
+                    />
+                    {shopUpiId.trim() && !isValidVpa && (
+                      <span className="text-[11px] text-red-500">Enter a valid UPI ID in name@handle format.</span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="font-semibold text-foreground text-xs">Payee Display Name</label>
+                    <Input
+                      value={shopPayeeName}
+                      onChange={e => {
+                        const v = e.target.value
+                        setShopPayeeName(v)
+                        localStorage.setItem('nearby_shop_payee_name', v)
+                      }}
+                      placeholder={shopName || 'Shop Name'}
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                </div>
+                )
+              })()}
+
+              {/* Tab: Printers & Network */}
+              {settingsTab === 'hardware' && (
+                <div className="flex flex-col gap-4">
+                  {/* Printer Assignment & Status */}
+                  <div className="p-3.5 bg-muted/40 border border-border/80 rounded-xl flex flex-col gap-3">
+                    <span className="font-bold text-foreground text-xs flex items-center gap-1.5">
+                      <Printer className="w-3.5 h-3.5 text-[#FF5722]" /> Printer Selection
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[11px] text-muted-foreground font-semibold block mb-1">Black &amp; White Printer</label>
+                        <select
+                          value={selectedBwPrinter}
+                          onChange={e => setSelectedBwPrinter(e.target.value)}
+                          className="w-full h-8 text-xs bg-background border border-border rounded-lg px-2 text-foreground"
+                        >
+                          {usablePrinters.length === 0 && <option value="">No printers found</option>}
+                          {usablePrinters.map(p => (
+                            <option key={p.name} value={p.name}>
+                              {p.name} {p.online ? '(Online)' : '(Offline)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-muted-foreground font-semibold block mb-1">Color Printer</label>
+                        <select
+                          value={selectedColorPrinter}
+                          onChange={e => setSelectedColorPrinter(e.target.value)}
+                          className="w-full h-8 text-xs bg-background border border-border rounded-lg px-2 text-foreground"
+                        >
+                          <option value="">Same as B&amp;W Printer</option>
+                          {usablePrinters.map(p => (
+                            <option key={p.name} value={p.name}>
+                              {p.name} {p.online ? '(Online)' : '(Offline)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {usablePrinters.length > 0 && (
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        {usablePrinters.map(p => (
+                          <div key={p.name} className="p-2 bg-background border border-border rounded-lg flex items-center justify-between">
+                            <span className="font-medium text-foreground">{p.name}</span>
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${p.online ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'}`}>
+                              {p.online ? 'Online' : 'Offline'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Local Wi-Fi / LAN Bridge */}
+                  <div className="flex flex-col gap-4 pt-2 border-t border-border/80">
                   {/* 1. Wireless Connection (IPP Address) */}
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider flex items-center gap-1.5">
@@ -3386,7 +3680,7 @@ export default function App() {
                   </div>
 
                   {/* 4. Local Wi-Fi Broadcast Toggle */}
-                  <div className="p-3 bg-muted/40 border border-border rounded-xl flex items-center justify-between">
+                  <div className="p-3 bg-muted/40 border border-border/80 rounded-xl flex items-center justify-between">
                     <div>
                       <span className="font-semibold block text-xs">Local Wi-Fi IPP &amp; mDNS Broadcast</span>
                       <span className="text-[11px] text-muted-foreground">
@@ -3404,7 +3698,7 @@ export default function App() {
 
                   {/* 5. Local Wi-Fi Auto-Print Controls */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+                    <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border/80">
                       <div className="flex items-center gap-2">
                         <Wifi className="w-3.5 h-3.5 text-sky-500" />
                         <span className="text-xs font-semibold">Auto-Print: Wi-Fi Direct</span>
@@ -3414,7 +3708,7 @@ export default function App() {
                         onCheckedChange={setAutoPrintWifi}
                       />
                     </div>
-                    <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+                    <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border/80">
                       <div className="flex items-center gap-2">
                         <Globe className="w-3.5 h-3.5 text-purple-500" />
                         <span className="text-xs font-semibold">Auto-Print: Web Portal</span>
@@ -3432,42 +3726,27 @@ export default function App() {
                       variant="outline"
                       size="sm"
                       onClick={handlePrintLocalQrCard}
-                      className="gap-1.5 text-xs h-8"
+                      className="gap-1.5 text-xs h-8 rounded-lg"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       Print Local Wi-Fi Standee
                     </Button>
                   </div>
-                </div>
-              )}
 
-              {/* Tab: Firewall */}
-              {settingsTab === 'firewall' && (
-                <div className="flex flex-col gap-3">
-                  <div className="p-3 bg-muted/40 border border-border rounded-xl flex items-center justify-between">
-                    <div>
-                      <span className="font-semibold block text-xs">Windows Firewall Port 8631</span>
-                      <span className="text-[11px] text-muted-foreground">Required for mobile devices on same Wi-Fi</span>
+                  {/* Windows Firewall */}
+                  <div className="pt-3 border-t border-border/80 flex flex-col gap-2">
+                    <div className="p-3 bg-muted/40 border border-border/80 rounded-xl flex items-center justify-between">
+                      <div>
+                        <span className="font-semibold block text-xs text-foreground">Windows Firewall Port 8631</span>
+                        <span className="text-[11px] text-muted-foreground">Required for mobile devices on same Wi-Fi</span>
+                      </div>
+                      <Button size="sm" onClick={handleFixFirewall} disabled={isFixingFirewall} className="text-xs h-7 bg-[#FF5722] hover:bg-[#E64A19] text-white rounded-lg">
+                        {isFixingFirewall ? 'Allowing…' : 'Allow in Firewall'}
+                      </Button>
                     </div>
-                    <Button size="sm" onClick={handleFixFirewall} disabled={isFixingFirewall} className="text-xs h-7">
-                      {isFixingFirewall ? 'Allowing…' : 'Allow in Firewall'}
-                    </Button>
+                    {firewallStatus && <div className="text-xs p-2 bg-muted rounded font-mono">{firewallStatus}</div>}
                   </div>
-                  {firewallStatus && <div className="text-xs p-2 bg-muted rounded font-mono">{firewallStatus}</div>}
-                </div>
-              )}
-
-              {/* Tab: Printers List */}
-              {settingsTab === 'printers' && (
-                <div className="flex flex-col gap-2">
-                  {usablePrinters.map(p => (
-                    <div key={p.name} className="p-2.5 bg-muted/30 border border-border rounded-lg flex items-center justify-between">
-                      <span className="font-medium">{p.name}</span>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${p.online ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'}`}>
-                        {p.online ? 'Online' : 'Offline'}
-                      </span>
-                    </div>
-                  ))}
+                  </div>
                 </div>
               )}
 
@@ -3550,13 +3829,19 @@ export default function App() {
                       <Input
                         type="password"
                         maxLength={6}
-                        value={ownerPin}
-                        onChange={e => {
+                        value={pinDraft}
+                        onChange={async e => {
                           const val = e.target.value.replace(/\D/g, '')
-                          setOwnerPin(val)
-                          localStorage.setItem('auraprint_owner_pin', val)
+                          setPinDraft(val)
+                          const hashed = await hashOwnerPin(val)
+                          setOwnerPin(hashed)
+                          if (hashed) {
+                            localStorage.setItem('purgeprint_owner_pin', hashed)
+                          } else {
+                            localStorage.removeItem('purgeprint_owner_pin')
+                          }
                         }}
-                        placeholder="Enter 4-digit Owner PIN"
+                        placeholder={ownerPin ? 'PIN set (enter new to change)' : 'Enter 4-digit Owner PIN'}
                         className="h-8 text-xs font-mono flex-1"
                       />
                       {ownerPin && (
@@ -3574,8 +3859,288 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  {/* Privacy & Auto-Purge + Sound Alert */}
+                  <div className="p-3.5 bg-muted/40 border border-border/80 rounded-xl flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <span className="font-semibold text-foreground text-xs block">Privacy &amp; Auto-Purge</span>
+                        <span className="text-[11px] text-muted-foreground">How long customer files stay in memory/queue</span>
+                      </div>
+                      <select
+                        value={autoPurgeWindow}
+                        onChange={e => {
+                          const val = e.target.value as 'immediate' | '5m' | '15m'
+                          setAutoPurgeWindow(val)
+                          localStorage.setItem('purgeprint_auto_purge', val)
+                        }}
+                        className="h-8 text-xs bg-background border border-border rounded-lg px-2 text-foreground"
+                      >
+                        <option value="immediate">Immediately after print</option>
+                        <option value="5m">5 minutes</option>
+                        <option value="15m">15 minutes</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/80">
+                      <div>
+                        <span className="font-semibold text-foreground text-xs block">Sound Alert on New Cloud Order</span>
+                        <span className="text-[11px] text-muted-foreground">Play chime when a customer uploads a file</span>
+                      </div>
+                      <Switch
+                        checked={!chimeMuted}
+                        onCheckedChange={checked => {
+                          const muted = !checked
+                          setChimeMuted(muted)
+                          chimeMutedRef.current = muted
+                          localStorage.setItem('purgeprint_chime_muted', String(muted))
+                        }}
+                      />
+                    </div>
+                  </div>
                 </div>
               )}
+
+              {/* Tab: Staff PINs */}
+              {settingsTab === 'staff' && (
+                <div className="flex flex-col gap-4">
+                  {/* Shop Code Card */}
+                  <div className="p-4 bg-muted/40 border border-border/80 rounded-xl flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-foreground text-xs block">Your Shop Code</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        Staff enter this code with their PIN on the Staff PIN login tab.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-sm font-bold tracking-wider px-3 py-1.5 rounded-lg bg-background border border-border text-[#FF5722]">
+                        {shopCode || '—'}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!shopCode}
+                        onClick={() => {
+                          if (!shopCode) return
+                          navigator.clipboard?.writeText(shopCode)
+                          setCopiedShopCode(true)
+                          setTimeout(() => setCopiedShopCode(false), 1800)
+                        }}
+                        className="h-8 text-xs gap-1 rounded-lg"
+                      >
+                        {copiedShopCode ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedShopCode ? 'Copied' : 'Copy'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {staffError && (
+                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                      {staffError}
+                    </div>
+                  )}
+
+                  {/* Add Staff Member Form */}
+                  <form
+                    onSubmit={async e => {
+                      e.preventDefault()
+                      setStaffError('')
+                      const name = newStaffName.trim()
+                      const pin = newStaffPin.trim()
+                      if (!name) {
+                        setStaffError('Staff name is required.')
+                        return
+                      }
+                      if (!/^\d{4,6}$/.test(pin)) {
+                        setStaffError('PIN must be 4 to 6 digits.')
+                        return
+                      }
+                      setStaffBusy(true)
+                      try {
+                        const res = await purgeApi.createStaff({ name, pin, shopId: shopId || undefined })
+                        setStaffList(prev => [res.staff, ...prev])
+                        setNewStaffName('')
+                        setNewStaffPin('')
+                      } catch (err: unknown) {
+                        setStaffError(err instanceof Error ? err.message : 'Failed to add staff member.')
+                      } finally {
+                        setStaffBusy(false)
+                      }
+                    }}
+                    className="p-4 bg-muted/40 border border-border/80 rounded-xl flex flex-col gap-3"
+                  >
+                    <span className="font-bold text-foreground text-xs flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5 text-[#FF5722]" /> Add Staff Member
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <Input
+                        value={newStaffName}
+                        onChange={e => setNewStaffName(e.target.value)}
+                        placeholder="Staff name (e.g. Rahul)"
+                        className="h-8 text-xs sm:col-span-1"
+                        required
+                      />
+                      <Input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={newStaffPin}
+                        onChange={e => setNewStaffPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="4–6 digit PIN"
+                        className="h-8 text-xs font-mono sm:col-span-1"
+                        required
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={staffBusy}
+                        className="h-8 text-xs gap-1.5 bg-[#FF5722] hover:bg-[#E64A19] text-white rounded-lg"
+                      >
+                        {staffBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                        Add Staff
+                      </Button>
+                    </div>
+                  </form>
+
+                  {/* Staff List */}
+                  <div className="border border-border/80 rounded-xl divide-y divide-border/80 overflow-hidden">
+                    {staffLoading ? (
+                      <div className="p-5 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading staff…
+                      </div>
+                    ) : staffList.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-muted-foreground">
+                        No staff members added yet.
+                      </div>
+                    ) : (
+                      staffList.map(member => (
+                        <div key={member.id} className="px-4 py-3 flex items-center justify-between gap-3 bg-card">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-foreground text-xs truncate">{member.name}</span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                  member.is_active
+                                    ? 'bg-emerald-500/15 text-emerald-500'
+                                    : 'bg-slate-500/15 text-muted-foreground'
+                                }`}
+                              >
+                                {member.is_active ? 'Active' : 'Inactive'}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={async () => {
+                                const nextActive = !member.is_active
+                                try {
+                                  await purgeApi.toggleStaffActive(member.id, nextActive, shopId || undefined)
+                                  setStaffList(prev =>
+                                    prev.map(s => (s.id === member.id ? { ...s, is_active: nextActive ? 1 : 0 } : s))
+                                  )
+                                } catch (err: unknown) {
+                                  setStaffError(err instanceof Error ? err.message : 'Update failed')
+                                }
+                              }}
+                              className="h-7 px-2.5 text-[11px] rounded-lg"
+                            >
+                              {member.is_active ? 'Deactivate' : 'Activate'}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Delete ${member.name}`}
+                              onClick={async () => {
+                                try {
+                                  await purgeApi.deleteStaff(member.id, shopId || undefined)
+                                  setStaffList(prev => prev.filter(s => s.id !== member.id))
+                                } catch (err: unknown) {
+                                  setStaffError(err instanceof Error ? err.message : 'Delete failed')
+                                }
+                              }}
+                              className="h-7 w-7 text-red-500 hover:bg-red-500/10 hover:text-red-600 rounded-lg"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+              </div>
+            </div>
+
+            {/* Sticky Footer */}
+            <div className="shrink-0 border-t border-border/80 bg-card px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                {shopName ? (
+                  <div className="text-xs font-medium text-muted-foreground truncate max-w-[340px]">
+                    {shopName} {ownerName ? <span className="text-muted-foreground/75">({ownerName})</span> : null}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowShopModal(true)}
+                    className="text-xs font-semibold text-amber-500 hover:text-amber-400 flex items-center gap-1 animate-pulse text-left"
+                  >
+                    ⚠️ Click here to set your Shop Name &amp; Shop ID
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0 ml-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowSettings(false)}
+                  className="h-9 px-4 text-xs font-semibold rounded-xl border-border/80"
+                >
+                  Close
+                </Button>
+                {settingsTab === 'cloud' && (
+                  <Button
+                    type="button"
+                    onClick={handleSaveShop}
+                    disabled={isSavingShop}
+                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                  >
+                    {isSavingShop ? 'Saving…' : 'Save & Sync Shop Info'}
+                  </Button>
+                )}
+                {settingsTab === 'payments' && (
+                  <Button
+                    type="button"
+                    disabled={shopUpiId.trim() !== '' && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim())}
+                    onClick={() => {
+                      const tok = getShopToken()
+                      if (tok && shopId) {
+                        fetch(`${getApiBaseUrl()}/api/shops/upi`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                          body: JSON.stringify({ shop_id: shopId, upi_id: shopUpiId.trim(), payee_name: shopPayeeName.trim() || shopName }),
+                        }).catch(() => {})
+                      }
+                    }}
+                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                  >
+                    Save &amp; Sync UPI Settings
+                  </Button>
+                )}
+                {(settingsTab === 'pricing' || settingsTab === 'staff' || settingsTab === 'hardware') && (
+                  <Button
+                    type="button"
+                    onClick={() => setShowSettings(false)}
+                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                  >
+                    Done
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -3997,7 +4562,7 @@ export default function App() {
             <div className="p-5 overflow-y-auto flex flex-col gap-4 text-xs">
               <div className="p-4 rounded-xl bg-brand-teal/10 border border-brand-teal/20 flex flex-col gap-1.5">
                 <span className="font-bold text-sm text-brand-teal">
-                  AuraPrint Support &amp; Assistance
+                  PurgePrint Support &amp; Assistance
                 </span>
                 <p className="text-muted-foreground leading-relaxed">
                   Commercial Print Counter &amp; LAN Printer Relay Engine for Modern Print Studios &amp; Quick-Service Centers.
@@ -4149,7 +4714,7 @@ export default function App() {
                 <h3 className="font-bold text-foreground text-xs uppercase tracking-wider">Quick Troubleshooting Guide</h3>
                 <div className="p-3 rounded-xl bg-muted/30 border border-border flex flex-col gap-2 leading-relaxed text-muted-foreground">
                   <div>
-                    <strong className="text-foreground">1. Customer sees &ldquo;Counter Offline&rdquo;:</strong> Keep this AuraPrint Desktop app open on your shop PC. It sends a live heartbeat every 30 seconds.
+                    <strong className="text-foreground">1. Customer sees &ldquo;Counter Offline&rdquo;:</strong> Keep this PurgePrint Desktop app open on your shop PC. It sends a live heartbeat every 30 seconds.
                   </div>
                   <div>
                     <strong className="text-foreground">2. Printer not printing:</strong> Check <em>Dual Printer Assignment</em> and make sure your physical printer (HP LaserJet / Epson / Canon) is selected instead of Microsoft Print to PDF.
@@ -4213,7 +4778,7 @@ export default function App() {
             marginBottom: '22px',
           }}
         >
-          {shopName || 'AuraPrint Counter'}
+          {shopName || 'PurgePrint Counter'}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'center', margin: '20px 0' }}>
@@ -4276,6 +4841,126 @@ export default function App() {
         </div>
       </div>
     </div>
+
+      {/* Counter Dynamic UPI QR Modal */}
+      {upiQrModalJob && (() => {
+        const amt = calculateJobCost(upiQrModalJob, pricing)
+        const token = upiQrModalJob.token || generatePickupToken(upiQrModalJob.id)
+        const isValidVpa = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim())
+        const upiUri = isValidVpa
+          ? buildUpiPaymentUri(shopUpiId.trim(), shopPayeeName.trim() || shopName || 'PurgePrint Shop', amt, `PurgePrint Order #${token}`)
+          : ''
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setUpiQrModalJob(null)}
+          >
+            <div
+              className="bg-[#FAF7F0] dark:bg-[#1E293B] border border-[#E4DCCE] dark:border-[#334155] rounded-2xl p-5 w-full max-w-xs shadow-xl flex flex-col items-center gap-3 text-slate-900 dark:text-[#F8FAFC]"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="w-full flex items-center justify-between pb-2 border-b border-[#E4DCCE] dark:border-[#334155]">
+                <span className="text-sm font-bold">Scan &amp; Pay via UPI</span>
+                <button
+                  type="button"
+                  onClick={() => setUpiQrModalJob(null)}
+                  className="text-xs text-slate-500 hover:text-slate-900 dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="text-xs font-mono text-slate-600 dark:text-[#94A3B8]">Order #{token}</div>
+              <div className="text-2xl font-black text-slate-900 dark:text-[#F8FAFC]">
+                {pricing.currency}{amt.toFixed(2)}
+              </div>
+              {isValidVpa ? (
+                <>
+                  <div className="p-3 bg-white rounded-xl border border-[#E4DCCE] dark:border-[#334155]">
+                    <QRCodeSVG value={upiUri} size={180} level="M" includeMargin={false} />
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-[#94A3B8] text-center">
+                    {shopUpiId.trim()}
+                  </div>
+                </>
+              ) : (
+                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-950/50 dark:border-amber-800 dark:text-amber-200 text-xs text-center">
+                  Configure a valid Shop UPI ID in Settings &rarr; Payments &amp; UPI first.
+                </div>
+              )}
+              <Button
+                size="sm"
+                disabled={!isValidVpa}
+                onClick={() => {
+                  updateJobField(upiQrModalJob.id, { payment_status: 'paid_upi' })
+                  setUpiQrModalJob(null)
+                }}
+                className="w-full h-9 text-xs bg-[#FF5722] hover:bg-[#E64A19] text-white font-semibold rounded-xl disabled:opacity-50"
+              >
+                Mark Paid (UPI)
+              </Button>
+            </div>
+          </div>
+        )
+      })()}
+      {/* Delete All Print Jobs Modal */}
+      {showDeleteAllModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowDeleteAllModal(false)}
+        >
+          <div
+            className="bg-card border border-border rounded-2xl p-5 w-full max-w-sm shadow-xl flex flex-col gap-3"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-red-500 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" /> Delete All Print Jobs
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDeleteAllModal(false)}
+                className="text-muted-foreground hover:text-foreground text-xs"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This will permanently clear all <span className="font-bold text-foreground">{jobs.length}</span> print jobs from your queue history. Type{' '}
+              <span className="font-mono font-bold text-foreground">DELETE</span> below to confirm.
+            </p>
+            <Input
+              value={deleteAllConfirmText}
+              onChange={e => setDeleteAllConfirmText(e.target.value)}
+              placeholder="Type DELETE to confirm"
+              className="h-9 text-xs font-mono"
+              autoFocus
+            />
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button size="sm" variant="outline" onClick={() => setShowDeleteAllModal(false)} className="h-8 text-xs">
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={deleteAllConfirmText !== 'DELETE'}
+                onClick={() => {
+                  try {
+                    const prevDeleted = JSON.parse(localStorage.getItem('purgeprint_deleted_job_ids') || '[]')
+                    const merged = Array.from(new Set([...prevDeleted, ...jobs.map(j => j.id)])).slice(-300)
+                    localStorage.setItem('purgeprint_deleted_job_ids', JSON.stringify(merged))
+                  } catch {}
+                  setJobs([])
+                  localStorage.removeItem('purgeprint_jobs_history')
+                  setShowDeleteAllModal(false)
+                  setDeleteAllConfirmText('')
+                }}
+                className="h-8 text-xs bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-40"
+              >
+                Confirm Delete All
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

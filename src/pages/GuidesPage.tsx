@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { BookOpen, Clock, ArrowLeft } from 'lucide-react'
 import { SiteLayout } from '../components/SiteLayout'
 import { AdBanner } from '../components/AdBanner'
+import { ParallaxLayer, RevealBlock, TiltSurface } from '../components/ScrollParallax'
 
 interface GuideArticle {
   id: string
@@ -27,11 +28,11 @@ const ARTICLES: GuideArticle[] = [
       },
       {
         heading: 'Step 1: Capture Clean, Straight Photos',
-        body: 'Place the ID card on a contrasting, well-lit surface such as a dark wooden desk. Avoid overhead flash glare directly on glossy PVC cards. Using AuraPrint’s built-in 4-corner perspective cropper, you can straighten tilted camera angles in seconds so all four edges are parallel.',
+        body: 'Place the ID card on a contrasting, well-lit surface such as a dark wooden desk. Avoid overhead flash glare directly on glossy PVC cards. Using PurgePrint’s built-in 4-corner perspective cropper, you can straighten tilted camera angles in seconds so all four edges are parallel.',
       },
       {
         heading: 'Step 2: Remove Shadows with Adaptive Filtering',
-        body: 'Phone cameras often cast a hand shadow across half of the card. Instead of increasing global brightness (which washes out small text and QR codes), use an adaptive threshold or shadow-removal filter like AuraPrint’s Crisp B&W or Magic Color mode. This keeps the paper background pure white while preserving the sharpness of the 12-digit Aadhaar number and QR code.',
+        body: 'Phone cameras often cast a hand shadow across half of the card. Instead of increasing global brightness (which washes out small text and QR codes), use an adaptive threshold or shadow-removal filter like PurgePrint’s Crisp B&W or Magic Color mode. This keeps the paper background pure white while preserving the sharpness of the 12-digit Aadhaar number and QR code.',
       },
       {
         heading: 'Step 3: Upper Half vs. Center Placement on A4',
@@ -57,11 +58,11 @@ const ARTICLES: GuideArticle[] = [
       },
       {
         heading: 'How QR Scan-to-Print Solves Both Problems',
-        body: 'With AuraPrint, your shop PC runs a lightweight desktop receiver connected to your USB or network printers. You print one QR standee and keep it on the counter. Customers scan the QR code with their mobile data or any network — no Wi-Fi password needed — and upload their PDF or photo directly in their mobile browser.',
+        body: 'With PurgePrint, your shop PC runs a lightweight desktop receiver connected to your USB or network printers. You print one QR standee and keep it on the counter. Customers scan the QR code with their mobile data or any network — no Wi-Fi password needed — and upload their PDF or photo directly in their mobile browser.',
       },
       {
         heading: 'Dual Printer Routing Saves Manual Clicking',
-        body: 'Customers choose Black & White or Color on their phone before submitting. When you click Accept on your counter PC, AuraPrint automatically routes B&W jobs to your fast Laser printer and Color jobs to your Inkjet printer, eliminating accidental color prints on expensive ink.',
+        body: 'Customers choose Black & White or Color on their phone before submitting. When you click Accept on your counter PC, PurgePrint automatically routes B&W jobs to your fast Laser printer and Color jobs to your Inkjet printer, eliminating accidental color prints on expensive ink.',
       },
     ],
   },
@@ -82,8 +83,8 @@ const ARTICLES: GuideArticle[] = [
         body: 'Students, working professionals, and families are increasingly cautious about where their KYC documents are stored. Advertising "Auto-Deleted After Printing" right on your counter QR standee immediately builds confidence and sets your shop apart.',
       },
       {
-        heading: 'How AuraPrint Enforces Auto-Deletion',
-        body: 'AuraPrint treats every uploaded file as ephemeral. When a job is submitted via the cloud portal, it is stored temporarily only until the shopkeeper prints or rejects it. The moment the print command finishes spooling to the Windows or macOS print queue, the desktop app deletes both the temporary local spool file and the cloud storage object.',
+        heading: 'How PurgePrint Enforces Auto-Deletion',
+        body: 'PurgePrint treats every uploaded file as ephemeral. When a job is submitted via the cloud portal, it is stored temporarily only until the shopkeeper prints or rejects it. The moment the print command finishes spooling to the Windows or macOS print queue, the desktop app deletes both the temporary local spool file and the cloud storage object.',
       },
       {
         heading: 'Client-Side Tools Keep Data on Your Own Device',
@@ -109,7 +110,7 @@ const ARTICLES: GuideArticle[] = [
       },
       {
         heading: 'Preventing Blurry Scaling Issues',
-        body: 'Always match the paper size selected in the web portal with the physical paper loaded in your printer tray. Sending an A4 image to a 4×6 tray without matching page bounds causes clipping or tiny margins. AuraPrint passes explicit PaperSize and Orientation metadata directly to your printer driver.',
+        body: 'Always match the paper size selected in the web portal with the physical paper loaded in your printer tray. Sending an A4 image to a 4×6 tray without matching page bounds causes clipping or tiny margins. PurgePrint passes explicit PaperSize and Orientation metadata directly to your printer driver.',
       },
       {
         heading: 'Optimizing B&W vs. Color Jobs',
@@ -121,51 +122,79 @@ const ARTICLES: GuideArticle[] = [
 
 export default function GuidesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [activeCategory, setActiveCategory] = useState<string>('All')
+  const categories = ['All', ...Array.from(new Set(ARTICLES.map(a => a.category)))]
+  const visibleArticles =
+    activeCategory === 'All' ? ARTICLES : ARTICLES.filter(a => a.category === activeCategory)
   const activeArticle = ARTICLES.find(a => a.id === selectedId) || null
 
   return (
     <SiteLayout activePath="/guides">
-      <section className="bg-[#EFE8DD] pt-14 pb-20">
+      <section className="bg-[#EFE8DD]/85 pt-28 sm:pt-32 pb-20">
         <div className="mx-auto max-w-4xl px-4 sm:px-6">
           {!activeArticle ? (
             <>
-              <div className="text-center mb-12">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#FF5722]">Knowledge Base</p>
-                <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-[#303841] sm:text-5xl">
-                  Printing &amp; Counter Guides
-                </h1>
-                <p className="mx-auto mt-3 max-w-2xl text-sm text-[#303841]/75 sm:text-base">
-                  Practical guidelines for print shops, cyber cafes, and students to achieve razor-sharp prints in less time.
-                </p>
+              <ParallaxLayer speed={0.05}>
+                <div className="text-center mb-8">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#FF5722]">Knowledge Base</p>
+                  <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-[#303841] sm:text-5xl">
+                    Printing &amp; Counter Guides
+                  </h1>
+                  <p className="mx-auto mt-3 max-w-2xl text-sm text-[#303841]/75 sm:text-base">
+                    Practical guidelines for print shops, cyber cafes, and students to achieve razor-sharp prints in less time.
+                  </p>
+                </div>
+              </ParallaxLayer>
+
+              {/* Interactive Category Filter */}
+              <div className="flex flex-wrap items-center justify-center gap-2 mb-8">
+                {categories.map(cat => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActiveCategory(cat)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                      activeCategory === cat
+                        ? 'bg-[#303841] text-[#EFE8DD] border-[#303841]'
+                        : 'bg-white/85 text-[#303841] border-[#303841]/20 hover:border-[#FF5722]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
               </div>
 
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-                {ARTICLES.map(article => (
-                  <article
-                    key={article.id}
-                    onClick={() => setSelectedId(article.id)}
-                    className="cursor-pointer rounded-3xl border border-[#76ABAE]/30 bg-white p-7 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between text-xs font-semibold text-[#76ABAE]">
-                        <span className="rounded-lg bg-[#76ABAE]/15 px-2.5 py-1 text-[#303841]">
-                          {article.category}
+                {visibleArticles.map((article, idx) => (
+                  <RevealBlock key={article.id} delayMs={idx * 70}>
+                    <TiltSurface className="h-full">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(article.id)}
+                        className="h-full w-full text-left cursor-pointer rounded-3xl border border-[#76ABAE]/30 bg-white p-7 shadow-sm transition-colors hover:border-[#FF5722] hover:shadow-md flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between text-xs font-semibold text-[#76ABAE]">
+                            <span className="rounded-lg bg-[#76ABAE]/15 px-2.5 py-1 text-[#303841]">
+                              {article.category}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[#303841]/60">
+                              <Clock className="h-3 w-3" /> {article.readTime}
+                            </span>
+                          </div>
+                          <h2 className="mt-4 font-display text-lg font-bold leading-snug text-[#303841]">
+                            {article.title}
+                          </h2>
+                          <p className="mt-2 text-xs leading-relaxed text-[#303841]/75">
+                            {article.summary}
+                          </p>
+                        </div>
+                        <span className="mt-6 inline-flex items-center gap-1.5 text-xs font-bold text-[#FF5722]">
+                          <BookOpen className="h-3.5 w-3.5" /> Read Full Guide →
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[#303841]/60">
-                          <Clock className="h-3 w-3" /> {article.readTime}
-                        </span>
-                      </div>
-                      <h2 className="mt-4 text-lg font-bold leading-snug text-[#303841]">
-                        {article.title}
-                      </h2>
-                      <p className="mt-2 text-xs leading-relaxed text-[#303841]/75">
-                        {article.summary}
-                      </p>
-                    </div>
-                    <span className="mt-6 inline-flex items-center gap-1.5 text-xs font-bold text-[#FF5722]">
-                      <BookOpen className="h-3.5 w-3.5" /> Read Full Guide →
-                    </span>
-                  </article>
+                      </button>
+                    </TiltSurface>
+                  </RevealBlock>
                 ))}
               </div>
             </>

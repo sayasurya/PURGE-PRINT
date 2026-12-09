@@ -1,7 +1,7 @@
-// AuraPrint Cloudflare Edge API Client (Workers + D1 + R2)
+// PurgePrint Cloudflare Edge API Client (Workers + D1 + R2)
 // Replaces Supabase with high-performance edge compute & auto-expiring storage
 
-export const CLOUDFLARE_WORKER_URL = 'https://auraprint.sayasurya15.workers.dev'
+export const CLOUDFLARE_WORKER_URL = 'https://purgeprint.sayasurya15.workers.dev'
 
 export function getApiBaseUrl(): string {
   // If running in Tauri desktop or local file context, point to live Cloudflare Worker
@@ -17,12 +17,22 @@ export function getApiBaseUrl(): string {
 export type ShopRecord = {
   shop_id: string
   shop_name: string
+  shop_code?: string | null
   owner_name?: string
   owner_email?: string
   device_id?: string
   status?: string
   last_active_at?: number | null
   created_at?: string
+}
+
+export type StaffMember = {
+  id: string
+  shop_id: string
+  name: string
+  role: string
+  is_active: number
+  created_at: string
 }
 
 export type CloudPrintJob = {
@@ -100,7 +110,7 @@ export function isShopLive(lastActiveAt?: number | string | null): boolean {
   return Date.now() - ts <= 90_000
 }
 
-export const SHOP_TOKEN_KEY = 'auraprint_shop_token'
+export const SHOP_TOKEN_KEY = 'purgeprint_shop_token'
 
 export function getShopToken(): string {
   if (typeof window === 'undefined') return ''
@@ -122,14 +132,14 @@ function shopAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-export const auraApi = {
+export const purgeApi = {
   getGoogleLoginUrl(redirectTo: string): string {
     return `${CLOUDFLARE_WORKER_URL}/api/auth/google/start?redirect_to=${encodeURIComponent(redirectTo)}`
   },
 
   async getAuthMe(): Promise<{
     ok: boolean
-    user: { email: string; name: string; picture?: string; role: string }
+    user: { email: string; name: string; picture?: string; role: string; shop_id?: string }
     shop: ShopRecord | null
   }> {
     const base = getApiBaseUrl()
@@ -143,6 +153,124 @@ export const auraApi = {
       throw new Error(data.error || 'Session expired')
     }
     return data
+  },
+
+  async signupOwner(payload: {
+    email: string
+    password: string
+    confirmPassword: string
+  }): Promise<{ ok: boolean; token: string }> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; error?: string }
+    if (!res.ok || !data.ok || !data.token) {
+      throw new Error(data.error || 'Could not create account.')
+    }
+    return { ok: true, token: data.token }
+  },
+
+  async loginOwner(payload: {
+    email: string
+    password: string
+  }): Promise<{ ok: boolean; token: string }> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; error?: string }
+    if (!res.ok || !data.ok || !data.token) {
+      throw new Error(data.error || 'Invalid email or password.')
+    }
+    return { ok: true, token: data.token }
+  },
+
+  async loginStaff(payload: {
+    shop_code: string
+    pin: string
+  }): Promise<{ ok: boolean; token: string }> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/auth/staff-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; error?: string }
+    if (!res.ok || !data.ok || !data.token) {
+      throw new Error(data.error || 'Invalid Shop Code or Staff PIN.')
+    }
+    return { ok: true, token: data.token }
+  },
+
+  async listStaff(shopId?: string): Promise<{ ok: boolean; shop_id: string; shop_code: string; staff: StaffMember[] }> {
+    const base = getApiBaseUrl()
+    const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : ''
+    const res = await fetch(`${base}/api/shop/staff${qs}`, {
+      headers: { ...shopAuthHeaders() },
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      shop_id?: string
+      shop_code?: string
+      staff?: StaffMember[]
+      error?: string
+    }
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to load staff list.')
+    }
+    return {
+      ok: true,
+      shop_id: data.shop_id || '',
+      shop_code: data.shop_code || '',
+      staff: data.staff || [],
+    }
+  },
+
+  async createStaff(payload: { name: string; pin: string; shopId?: string }): Promise<{ ok: boolean; staff: StaffMember }> {
+    const base = getApiBaseUrl()
+    const qs = payload.shopId ? `?shop_id=${encodeURIComponent(payload.shopId)}` : ''
+    const res = await fetch(`${base}/api/shop/staff${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...shopAuthHeaders() },
+      body: JSON.stringify({ name: payload.name, pin: payload.pin }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; staff?: StaffMember; error?: string }
+    if (!res.ok || !data.ok || !data.staff) {
+      throw new Error(data.error || 'Failed to add staff member.')
+    }
+    return { ok: true, staff: data.staff }
+  },
+
+  async toggleStaffActive(id: string, is_active: boolean, shopId?: string): Promise<void> {
+    const base = getApiBaseUrl()
+    const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : ''
+    const res = await fetch(`${base}/api/shop/staff/${encodeURIComponent(id)}${qs}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...shopAuthHeaders() },
+      body: JSON.stringify({ is_active }),
+    })
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      throw new Error(data.error || 'Failed to update staff status.')
+    }
+  },
+
+  async deleteStaff(id: string, shopId?: string): Promise<void> {
+    const base = getApiBaseUrl()
+    const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : ''
+    const res = await fetch(`${base}/api/shop/staff/${encodeURIComponent(id)}${qs}`, {
+      method: 'DELETE',
+      headers: { ...shopAuthHeaders() },
+    })
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      throw new Error(data.error || 'Failed to delete staff member.')
+    }
   },
 
   // Register or update shop info (requires Google OAuth session)
@@ -227,7 +355,7 @@ export const auraApi = {
   // Get direct file URL for preview (includes token if available)
   getJobDownloadUrl(jobId: string, overrideToken?: string): string {
     const base = getApiBaseUrl()
-    const token = overrideToken || getShopToken() || (typeof window !== 'undefined' ? localStorage.getItem('auraprint_admin_token') || '' : '')
+    const token = overrideToken || getShopToken() || (typeof window !== 'undefined' ? localStorage.getItem('purgeprint_admin_token') || '' : '')
     const qs = token ? `?token=${encodeURIComponent(token)}` : ''
     return `${base}/api/jobs/${encodeURIComponent(jobId)}/download${qs}`
   },
@@ -287,5 +415,48 @@ export const auraApi = {
       throw new Error(data.error || 'Failed to fetch admin analytics')
     }
     return data
+  },
+
+  async publishAdminNotice(
+    token: string,
+    message: string,
+    targetShopId?: string | null
+  ): Promise<{ ok: boolean; target_shop_id: string | null; message: string }> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/admin/notice`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ message, target_shop_id: targetShopId || null }),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to publish notice')
+    }
+    return data
+  },
+
+  async fetchShopNotice(
+    shopId: string
+  ): Promise<{ id: number; target_shop_id: string | null; message: string; created_at: string } | null> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/shops/notice?shop_id=${encodeURIComponent(shopId)}`)
+    if (!res.ok) return null
+    const data = await res.json()
+    return data?.notice || null
+  },
+
+  async fetchAdminNotices(
+    token: string
+  ): Promise<Array<{ id: number; target_shop_id: string | null; message: string; active: number; created_at: string }>> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/admin/notices`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!res.ok) return []
+    const data = await res.json()
+    return data?.notices || []
   },
 }

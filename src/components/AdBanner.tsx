@@ -56,20 +56,7 @@ export const AdBanner: React.FC<AdBannerProps> = ({
     }
   }, [blockedRoute, clientId])
 
-  if (blockedRoute) return null
-
-  // Before AdSense clientId is configured, render a clean, lightweight reserved slot
-  if (!clientId) {
-    return (
-      <div
-        className={`mx-auto max-w-4xl rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 text-center ${className}`}
-      >
-        <span className="text-[10px] font-medium uppercase tracking-widest text-slate-400">
-          Sponsored · AuraPrint Free Tools
-        </span>
-      </div>
-    )
-  }
+  if (blockedRoute || !clientId) return null
 
   return (
     <div className={`mx-auto max-w-4xl overflow-hidden text-center ${className}`}>

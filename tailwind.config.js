@@ -44,6 +44,13 @@ export default {
           "accent-light": "#FF7A50",
           "accent-subtle": "rgba(255, 87, 34, 0.12)",
         },
+        counter: {
+          bg: "var(--counter-bg)",
+          surface: "var(--counter-surface)",
+          ink: "var(--counter-ink)",
+          border: "var(--counter-border)",
+          accent: "var(--counter-accent)",
+        },
       },
       borderRadius: {
         lg: `var(--radius)`,
@@ -60,6 +67,19 @@ export default {
           'Helvetica',
           'Arial',
           'sans-serif',
+        ],
+        display: [
+          '"Space Grotesk"',
+          'Inter',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          'sans-serif',
+        ],
+        mono: [
+          '"JetBrains Mono"',
+          'ui-monospace',
+          'SFMono-Regular',
+          'monospace',
         ],
       },
     },

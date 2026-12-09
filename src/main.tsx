@@ -20,7 +20,7 @@ function PageFallback() {
     <div className="min-h-screen flex items-center justify-center bg-white">
       <LogoLoader
         size={140}
-        label="Loading AuraPrint…"
+        label="Loading PurgePrint…"
         labelClassName="text-xs font-semibold tracking-wider uppercase text-slate-500"
       />
     </div>
@@ -97,7 +97,7 @@ function RootRouter() {
     return <App />
   }
 
-  // Web Marketing, Tools & Content Routes (auraprint.app)
+  // Web Marketing, Tools & Content Routes (purgeprint.com)
   return (
     <Suspense fallback={<PageFallback />}>
       {pathname.startsWith('/tools') ? (

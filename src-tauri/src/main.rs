@@ -1720,10 +1720,6 @@ impl PrintOptions {
 ///   the command it has always been.
 /// * `-exit-when-done` makes it exit once the job is spooled. Without it the
 ///   viewer stays open and the call never returns.
-fn sidecar_args(printer: &str, path: &Path, options: PrintOptions) -> Vec<String> {
-    sidecar_args_with_extra(printer, path, options, None)
-}
-
 fn sidecar_args_with_extra(
     printer: &str,
     path: &Path,
@@ -1757,11 +1753,6 @@ fn sidecar_args_with_extra(
     args.push("-exit-when-done".to_string());
     args.push(path.to_string_lossy().to_string());
     args
-}
-
-#[cfg(windows)]
-fn sidecar_default_args(path: &Path, options: PrintOptions) -> Vec<String> {
-    sidecar_default_args_with_extra(path, options, None)
 }
 
 #[cfg(windows)]
@@ -1946,17 +1937,6 @@ fn sidecar_failure_lines(text: &str) -> String {
 /// Once the sidecar is running, a failure is reported honestly rather than
 /// falling through - the tool may already have spooled the job, and printing
 /// twice is worse than failing once.
-#[cfg(windows)]
-fn print_with_sidecar(
-    app: &tauri::AppHandle,
-    printer: &str,
-    path: &Path,
-    title: &str,
-    options: PrintOptions,
-) -> Option<Result<(), String>> {
-    print_with_sidecar_extra(app, printer, path, title, options, None)
-}
-
 fn print_with_sidecar_extra(
     app: &tauri::AppHandle,
     printer: &str,

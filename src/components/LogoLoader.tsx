@@ -1,4 +1,5 @@
 import React from 'react'
+import { PurgePrintMark } from './PurgePrintMark'
 
 interface LogoLoaderProps {
   size?: number
@@ -22,13 +23,9 @@ export const LogoLoader: React.FC<LogoLoaderProps> = ({
         />
         <div
           style={{ width: iconBox, height: iconBox }}
-          className="relative rounded-2xl bg-white shadow-lg ring-1 ring-slate-200/80 p-2 flex items-center justify-center animate-pulse"
+          className="relative rounded-2xl bg-[#FAF7F0] dark:bg-[#222831] shadow-lg ring-1 ring-[#303841]/15 dark:ring-white/10 p-3 flex items-center justify-center animate-pulse"
         >
-          <img
-            src="/logo.png"
-            alt="AuraPrint"
-            className="w-full h-full object-contain rounded-xl"
-          />
+          <PurgePrintMark className="w-full h-full text-[#303841] dark:text-[#EFE8DD]" />
         </div>
       </div>
       {label && <div className={labelClassName}>{label}</div>}

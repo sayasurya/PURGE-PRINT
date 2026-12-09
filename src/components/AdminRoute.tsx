@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ShieldCheck, Lock, AlertCircle, ArrowRight } from 'lucide-react'
-import { auraApi } from '../api/client'
+import { purgeApi } from '../api/client'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
+import { PurgePrintMark } from './PurgePrintMark'
 
 type AdminRouteProps = {
   children: ReactNode
@@ -19,16 +20,16 @@ export default function AdminRoute({ children }: AdminRouteProps) {
   const [isSigningIn, setIsSigningIn] = useState(false)
 
   useEffect(() => {
-    const savedToken = localStorage.getItem('auraprint_admin_token')
+    const savedToken = localStorage.getItem('purgeprint_admin_token')
     if (savedToken) {
       // Validate token with analytics endpoint
-      auraApi
+      purgeApi
         .fetchAdminAnalytics(savedToken)
         .then(() => {
           setAdminToken(savedToken)
         })
         .catch(() => {
-          localStorage.removeItem('auraprint_admin_token')
+          localStorage.removeItem('purgeprint_admin_token')
           setAdminToken(null)
         })
         .finally(() => {
@@ -52,9 +53,9 @@ export default function AdminRoute({ children }: AdminRouteProps) {
     }
 
     try {
-      const data = await auraApi.adminLogin(cleanEmail, passwordInput)
+      const data = await purgeApi.adminLogin(cleanEmail, passwordInput)
       if (data.token) {
-        localStorage.setItem('auraprint_admin_token', data.token)
+        localStorage.setItem('purgeprint_admin_token', data.token)
         setAdminToken(data.token)
       } else {
         throw new Error('Failed to acquire token')
@@ -70,7 +71,7 @@ export default function AdminRoute({ children }: AdminRouteProps) {
     return (
       <div className="min-h-screen bg-[#303841] flex flex-col items-center justify-center gap-4">
         <div className="w-16 h-16 rounded-2xl bg-[#EFE8DD] flex items-center justify-center shadow-2xl p-2">
-          <img src="/logo.png" alt="AuraPrint" className="w-full h-full object-contain" />
+          <PurgePrintMark className="w-10 h-10 text-[#303841]" />
         </div>
         <span className="text-xs font-semibold text-[#EFE8DD]/70 uppercase tracking-wider animate-pulse">
           Verifying Super Admin Session…
