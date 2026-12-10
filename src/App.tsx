@@ -9,7 +9,7 @@ import {
   Lock, Unlock, LogOut, Mail, Phone, MessageSquare, Laptop, ArrowRightLeft,
   Search, RotateCw, Download, Pause, Play, Receipt, ArrowUp, IndianRupee,
   UploadCloud, Eye, Minus, KeyRound, PanelLeftClose, PanelLeftOpen, SlidersHorizontal,
-  Users, UserPlus, Trash2, Bell
+  Users, UserPlus, Trash2, Bell, MoreVertical
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,7 @@ import { purgeApi, getApiBaseUrl, getShopToken, setShopToken, clearShopToken, ty
 import { LogoLoader } from './components/LogoLoader'
 import { PurgePrintMark } from './components/PurgePrintMark'
 import { ShopLoginView } from './features/counter/ShopLoginView'
+import { generateThumbnailDataUrl } from './lib/thumbnail'
 
 function buildUpiPaymentUri(upiId: string, payeeName: string, amount: number, note?: string): string {
   const params = new URLSearchParams({
@@ -50,6 +51,38 @@ function buildUpiPaymentUri(upiId: string, payeeName: string, amount: number, no
   })
   if (note) params.set('tn', note)
   return `upi://pay?${params.toString()}`
+}
+
+/**
+ * Converts an ISO-8601 or SQLite/D1 UTC timestamp (`YYYY-MM-DD HH:MM:SS`)
+ * into a local `YYYY-MM-DD` date key.
+ */
+function toLocalDateKey(isoOrSqliteDate: string): string {
+  const trimmed = (isoOrSqliteDate || '').trim()
+  let d: Date
+  if (!trimmed) {
+    d = new Date()
+  } else {
+    let normalized = trimmed
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(normalized)) {
+      normalized = normalized.replace(' ', 'T')
+    }
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(normalized) && !/([zZ]|[+-]\d{2}(:?\d{2})?)$/.test(normalized)) {
+      normalized += 'Z'
+    }
+    d = new Date(normalized)
+    if (Number.isNaN(d.getTime())) {
+      d = new Date()
+    }
+  }
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
+function isPendingOrActiveStatus(status: string): boolean {
+  return status === 'pending' || status === 'queued' || status === 'processing'
 }
 
 type JobStatus = 'pending' | 'printing' | 'completed' | 'error' | 'canceled'
@@ -90,6 +123,7 @@ type PrintJob = {
   cloud_job_id?: string
   custom_price?: number
   payment_status?: PaymentStatus
+  thumbnail_data?: string | null
   created_at?: string
 }
 
@@ -323,6 +357,8 @@ export default function App() {
   })
   const [isSavingShop, setIsSavingShop] = useState(false)
   const [shopSaveSuccess, setShopSaveSuccess] = useState(false)
+  const [isSavingUpi, setIsSavingUpi] = useState(false)
+  const [upiSaveSuccess, setUpiSaveSuccess] = useState(false)
   const [showShopModal, setShowShopModal] = useState<boolean>(() => {
     const savedId = localStorage.getItem('nearby_shop_unique_id')
     const savedName = localStorage.getItem('nearby_shop_name')
@@ -347,9 +383,11 @@ export default function App() {
 
   // Queue View Filter: 'all' | 'cloud' | 'wifi' | 'completed'
   const [queueFilter, setQueueFilter] = useState<'all' | 'cloud' | 'wifi' | 'completed'>('all')
-  const [queueDate, setQueueDate] = useState(() => new Date().toLocaleDateString('en-CA'))
+  const [queueDate, setQueueDate] = useState(() => toLocalDateKey(new Date().toISOString()))
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false)
   const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('')
+  const [isDeletingAll, setIsDeletingAll] = useState(false)
+  const [showQueueActionsMenu, setShowQueueActionsMenu] = useState(false)
   const [adminNotice, setAdminNotice] = useState<{ id: number; message: string; target_shop_id?: string | null; created_at?: string } | null>(null)
   const [dismissedNoticeId, setDismissedNoticeId] = useState<number | null>(() => {
     const raw = localStorage.getItem('purgeprint_dismissed_notice_id')
@@ -384,7 +422,9 @@ export default function App() {
   const [previewError, setPreviewError] = useState<string>('')
   const previewIframeRef = useRef<HTMLIFrameElement>(null)
   const jobBlobCacheRef = useRef<Map<string | number, string>>(new Map())
+  const thumbFetchingRef = useRef<Set<string | number>>(new Set())
   const [jobThumbs, setJobThumbs] = useState<Record<string | number, string>>({})
+  const [thumbLoadingIds, setThumbLoadingIds] = useState<Record<string | number, boolean>>({})
   const [isDraggingFile, setIsDraggingFile] = useState(false)
 
   // Cache a job's file into a local Blob URL so Preview & Reprint always work even after R2 auto-deletion
@@ -635,6 +675,32 @@ export default function App() {
     } catch {}
   }, [jobs])
 
+  // Fallback thumbnail prefetch only when thumbnail_data is missing (cached in jobBlobCacheRef to prevent re-fetch/flicker)
+  useEffect(() => {
+    for (const job of jobs) {
+      if (job.thumbnail_data || !job.file_url) continue
+      if (jobBlobCacheRef.current.has(job.id) || thumbFetchingRef.current.has(job.id)) continue
+      if (job.file_url.startsWith('blob:') || job.file_url.startsWith('data:')) {
+        jobBlobCacheRef.current.set(job.id, job.file_url)
+        setJobThumbs(prev => (prev[job.id] === job.file_url ? prev : { ...prev, [job.id]: job.file_url! }))
+        continue
+      }
+      thumbFetchingRef.current.add(job.id)
+      setThumbLoadingIds(prev => ({ ...prev, [job.id]: true }))
+      cacheJobBlobUrl(job)
+        .catch(() => {})
+        .finally(() => {
+          thumbFetchingRef.current.delete(job.id)
+          setThumbLoadingIds(prev => {
+            if (!prev[job.id]) return prev
+            const next = { ...prev }
+            delete next[job.id]
+            return next
+          })
+        })
+    }
+  }, [jobs])
+
   useEffect(() => {
     try {
       localStorage.setItem('auraprint_pricing', JSON.stringify(pricing))
@@ -838,6 +904,7 @@ export default function App() {
         copies: cj.copies || 1,
         duplex: /duplex/i.test(customerName) ? 'duplexlong' : 'simplex',
         rotation: 0,
+        thumbnail_data: cj.thumbnail_data || undefined,
         page_range: '',
         payment_status: cj.payment_status === 'paid' ? 'paid_cash' : 'unpaid',
         is_card: cj.is_card === 1,
@@ -1520,6 +1587,7 @@ export default function App() {
         const isPng = file.name.toLowerCase().endsWith('.png') || file.type === 'image/png'
         const contentType = isPdf ? 'application/pdf' : (isPng ? 'image/png' : 'image/jpeg')
         const objectUrl = URL.createObjectURL(file)
+        const thumbnailData = await generateThumbnailDataUrl(file).catch(() => null)
 
         let pageCount = 1
         if (isPdf) {
@@ -1545,7 +1613,11 @@ export default function App() {
         setJobs(prev => {
           const existingIdx = prev.findIndex(j => Number(j.id) === localJobId || j.local_job_id === localJobId)
           if (existingIdx !== -1) {
-            return prev.map((j, idx) => (idx === existingIdx ? { ...j, file_url: objectUrl, pages: pageCount } : j))
+            return prev.map((j, idx) =>
+              idx === existingIdx
+                ? { ...j, file_url: objectUrl, pages: pageCount, thumbnail_data: thumbnailData || j.thumbnail_data }
+                : j
+            )
           }
           const newJob: PrintJob = {
             id: localJobId,
@@ -1561,6 +1633,7 @@ export default function App() {
             message: 'Ready at counter',
             printer: '',
             file_url: objectUrl,
+            thumbnail_data: thumbnailData || undefined,
             channel: 'walkin',
             customer: 'Walk-in',
             color_mode: 'bw',
@@ -1939,7 +2012,7 @@ export default function App() {
 
   // Reject all pending jobs and immediately clean up Cloudflare R2 files
   const handleRejectAllPending = async () => {
-    const pendingList = jobs.filter(j => j.status === 'pending')
+    const pendingList = pendingJobs
     if (pendingList.length === 0 || isRejectingAll) return
     setIsRejectingAll(true)
     try {
@@ -1986,21 +2059,33 @@ export default function App() {
   }
 
   const usablePrinters = availablePrinters.filter(p => !p.isSelf)
-  const pendingJobs = jobs.filter(j => j.status === 'pending')
+  const todayDateKey = toLocalDateKey(new Date().toISOString())
+  const isViewingTodayOrUnfiltered = !queueDate || queueDate === todayDateKey
+
+  const dateFilteredJobs = jobs.filter(j => {
+    if (isViewingTodayOrUnfiltered && isPendingOrActiveStatus(j.status)) {
+      return true
+    }
+    if (!queueDate) return true
+    return toLocalDateKey(j.created_at || new Date().toISOString()) === queueDate
+  })
+
+  const pendingJobs = dateFilteredJobs.filter(j => isPendingOrActiveStatus(j.status))
   const pendingCloudJobs = pendingJobs.filter(j => j.channel === 'cloud')
   const pendingLocalJobs = pendingJobs.filter(j => j.channel !== 'cloud')
 
-  const filteredJobs = jobs.filter(j => {
+  useEffect(() => {
+    const pendingCount = pendingJobs.length
+    document.title =
+      pendingCount > 0
+        ? `PurgePrint · Queue (${pendingCount})`
+        : 'PurgePrint — Instant QR Printing'
+  }, [pendingJobs.length])
+
+  const filteredJobs = dateFilteredJobs.filter(j => {
     if (queueFilter === 'cloud' && j.channel !== 'cloud') return false
     if (queueFilter === 'wifi' && j.channel === 'cloud') return false
     if (queueFilter === 'completed' && j.status !== 'completed') return false
-    if (queueDate) {
-      const d = j.created_at ? new Date(j.created_at) : new Date()
-      const yyyy = d.getFullYear()
-      const mm = String(d.getMonth() + 1).padStart(2, '0')
-      const dd = String(d.getDate()).padStart(2, '0')
-      if (`${yyyy}-${mm}-${dd}` !== queueDate) return false
-    }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim()
       const token = (j.token || generatePickupToken(j.id)).toLowerCase()
@@ -2385,7 +2470,7 @@ export default function App() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap overflow-x-auto whitespace-nowrap w-full sm:w-auto pb-0.5 sm:pb-0">
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap whitespace-nowrap w-full sm:w-auto pb-0.5 sm:pb-0">
                     <label className="cursor-pointer inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-border bg-card hover:bg-muted/60 text-[11px] sm:text-xs font-semibold transition-colors shadow-sm shrink-0">
                       <UploadCloud className="w-4 h-4 text-[#FF5722]" />
                       <span>Add Walk-In File</span>
@@ -2412,21 +2497,6 @@ export default function App() {
                       />
                     </label>
 
-                    {jobs.length > 0 && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setDeleteAllConfirmText('')
-                          setShowDeleteAllModal(true)
-                        }}
-                        className="h-8 sm:h-9 px-2.5 sm:px-3 text-[11px] sm:text-xs border-red-500/30 text-red-500 hover:bg-red-500/10 font-semibold gap-1 sm:gap-1.5 rounded-xl shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        Delete All
-                      </Button>
-                    )}
-
                     {pendingJobs.length > 0 && (
                       <Button
                         size="sm"
@@ -2437,6 +2507,44 @@ export default function App() {
                         <X className="w-3.5 h-3.5" />
                         {isRejectingAll ? 'Clearing…' : `Reject All (${pendingJobs.length})`}
                       </Button>
+                    )}
+
+                    {jobs.length > 0 && (
+                      <div className="relative shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setShowQueueActionsMenu(prev => !prev)}
+                          title="More queue actions"
+                          aria-label="More queue actions"
+                          className="h-8 sm:h-9 w-8 sm:w-9 p-0 rounded-xl border-border/80 bg-card hover:bg-muted/60"
+                        >
+                          <MoreVertical className="w-4 h-4 text-foreground" />
+                        </Button>
+                        {showQueueActionsMenu && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-40"
+                              onClick={() => setShowQueueActionsMenu(false)}
+                            />
+                            <div className="absolute right-0 mt-1.5 w-44 rounded-xl border border-border bg-card shadow-lg py-1 z-50">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowQueueActionsMenu(false)
+                                  setDeleteAllConfirmText('')
+                                  setShowDeleteAllModal(true)
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs font-semibold text-red-500 hover:bg-red-500/10 flex items-center gap-2 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Delete All</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2461,7 +2569,7 @@ export default function App() {
                         queueFilter === 'all' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      All ({jobs.length})
+                      All ({dateFilteredJobs.length})
                     </button>
                     <button
                       type="button"
@@ -2471,7 +2579,7 @@ export default function App() {
                       }`}
                     >
                       <Cloud className="w-3.5 h-3.5" />
-                      Cloud ({jobs.filter(j => j.channel === 'cloud').length})
+                      Cloud ({dateFilteredJobs.filter(j => j.channel === 'cloud').length})
                     </button>
                     <button
                       type="button"
@@ -2481,7 +2589,7 @@ export default function App() {
                       }`}
                     >
                       <Wifi className="w-3.5 h-3.5" />
-                      Local ({jobs.filter(j => j.channel !== 'cloud').length})
+                      Local ({dateFilteredJobs.filter(j => j.channel !== 'cloud').length})
                     </button>
                     <button
                       type="button"
@@ -2491,7 +2599,7 @@ export default function App() {
                       }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Printed ({dailyCashStats.completedCount})
+                      Printed ({dateFilteredJobs.filter(j => j.status === 'completed').length})
                     </button>
                   </div>
                 </div>
@@ -2516,22 +2624,24 @@ export default function App() {
                     <div className="flex-1 min-h-0 overflow-y-auto p-4 queue-scroll">
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
                       {filteredJobs.map(job => {
-                        const targetPrinter = getJobPrinter(job.color_mode)
                         const pickupToken = job.token || generatePickupToken(job.id)
                         const jobCost = calculateJobCost(job, pricing)
                         const isImage =
                           /^(png|jpe?g|webp|gif|bmp)$/i.test(job.format || '') ||
                           /\.(png|jpe?g|webp|gif|bmp)$/i.test(job.name || '')
                         const thumbUrl =
+                          job.thumbnail_data ||
                           jobThumbs[job.id] ||
                           jobBlobCacheRef.current.get(job.id) ||
                           (job.file_url && (job.file_url.startsWith('blob:') || job.file_url.startsWith('data:'))
                             ? job.file_url
                             : '')
-                        const fullTitle = job.customer ? `${job.customer} — ${job.name}` : job.name
+                        const isThumbLoading = !thumbUrl && Boolean(thumbLoadingIds[job.id])
+                        const customerLabel = (job.customer || job.user || 'Walk-in').trim() || 'Walk-in'
+                        const cleanFileName = (job.name || '').replace(/\s*\[[^\]]*\]/g, '').trim() || job.name
 
                         const statusColors: Record<JobStatus, string> = {
-                          pending: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300 border border-yellow-500/30',
+                          pending: 'bg-amber-500/90 text-slate-950 font-semibold border border-amber-400/50',
                           printing: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30',
                           completed: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
                           error: 'bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/30',
@@ -2555,21 +2665,32 @@ export default function App() {
                               type="button"
                               onClick={() => setPreviewJob(job)}
                               title="Click to preview full file"
-                              className="relative h-28 w-full rounded-2xl overflow-hidden bg-slate-100 dark:bg-muted/60 border border-slate-200/60 dark:border-border/60 flex flex-col items-center justify-center transition-transform active:scale-[0.99] group/thumb shrink-0"
+                              className="relative h-28 w-full rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0F1318] border border-slate-200/60 dark:border-border/60 flex flex-col items-center justify-center transition-transform active:scale-[0.99] group/thumb shrink-0"
                             >
-                              {isImage && thumbUrl ? (
+                              {job.thumbnail_data ? (
+                                <img
+                                  src={job.thumbnail_data}
+                                  alt={cleanFileName}
+                                  decoding="async"
+                                  loading="eager"
+                                  className="w-full h-full object-contain bg-black/5"
+                                />
+                              ) : isImage && thumbUrl ? (
                                 <img
                                   src={thumbUrl}
-                                  alt={job.name}
+                                  alt={cleanFileName}
+                                  decoding="async"
+                                  loading="eager"
                                   className="w-full h-full object-contain bg-black/5"
-                                  loading="lazy"
                                 />
                               ) : thumbUrl ? (
                                 <iframe
                                   src={`${thumbUrl}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
-                                  title={job.name}
+                                  title={cleanFileName}
                                   className="w-full h-full border-0 pointer-events-none bg-white"
                                 />
+                              ) : isThumbLoading ? (
+                                <div className="w-full h-full animate-pulse bg-slate-200/70 dark:bg-white/10" />
                               ) : (
                                 <div className="flex flex-col items-center justify-center gap-1 p-2 text-center">
                                   <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/90 dark:bg-background/90 text-slate-500 dark:text-muted-foreground border border-slate-200/70 dark:border-border/60">
@@ -2581,10 +2702,10 @@ export default function App() {
                                   </span>
                                 </div>
                               )}
-                              <span className="absolute top-1.5 left-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-white/90 dark:bg-background/90 text-[#FF5722] border border-slate-200/60 dark:border-border/60 shadow-sm">
+                              <span className="absolute top-1.5 left-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-black/75 text-white border border-white/15 shadow-sm">
                                 #{pickupToken}
                               </span>
-                              <span className="absolute top-1.5 right-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-[#21252B]/90 text-white shadow-sm">
+                              <span className="absolute top-1.5 right-1.5 text-[10px] font-semibold font-mono px-2 py-0.5 rounded-full backdrop-blur-md bg-black/75 text-white border border-white/15 shadow-sm">
                                 {pricing.currency}{jobCost.toFixed(0)}
                               </span>
                               <span className={`absolute bottom-1.5 right-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full backdrop-blur-md shadow-sm ${statusColors[job.status]}`}>
@@ -2600,17 +2721,16 @@ export default function App() {
                             {/* 2. Typography Block */}
                             <div className="min-w-0 px-0.5">
                               <div
-                                className="text-[12.5px] font-semibold text-[#21252B] dark:text-foreground leading-tight truncate"
-                                title={fullTitle}
+                                className="text-[13px] font-semibold text-[#21252B] dark:text-foreground leading-tight truncate"
+                                title={customerLabel}
                               >
-                                {fullTitle}
+                                {customerLabel}
                               </div>
-                              <div className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground leading-none mt-1 truncate">
-                                {job.pages || 1} pg • {job.copies || 1} {Number(job.copies || 1) === 1 ? 'copy' : 'copies'} •{' '}
-                                <span className={job.color_mode === 'color' ? 'text-indigo-500 font-semibold' : ''}>
-                                  {job.color_mode === 'color' ? 'Color' : 'B&W'}
-                                </span>
-                                {targetPrinter ? ` • ${targetPrinter}` : ''}
+                              <div
+                                className="text-[11px] text-slate-500 dark:text-slate-400 leading-none mt-1 truncate"
+                                title={cleanFileName}
+                              >
+                                {cleanFileName} · {job.pages || 1} pg
                               </div>
                             </div>
 
@@ -2670,42 +2790,33 @@ export default function App() {
                             {/* 4. Two-Tier Action Footer */}
                             <div className="flex flex-col gap-1.5 mt-auto">
                               {/* Utility Micro-Bar */}
-                              <div className="grid grid-cols-4 gap-1 pt-1 border-t border-slate-100 dark:border-border/50">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewJob(job)}
-                                  title="Preview"
-                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
-                                >
-                                  <Eye className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">Preview</span>
-                                </button>
+                              <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-slate-100 dark:border-border/50">
                                 <button
                                   type="button"
                                   onClick={() => setPreviewJob(job)}
                                   title="Customize & Preview"
-                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1.5"
                                 >
                                   <SlidersHorizontal className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">Edit</span>
+                                  <span>Edit</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setUpiQrModalJob(job)}
                                   title="Show UPI QR"
-                                  className="h-7 rounded-full text-[10px] font-medium bg-[#FF5722]/10 hover:bg-[#FF5722]/20 text-[#FF5722] flex items-center justify-center gap-1 min-w-0 px-1"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-[#FF5722]/10 hover:bg-[#FF5722]/20 text-[#FF5722] flex items-center justify-center gap-1 min-w-0 px-1.5"
                                 >
                                   <QrCode className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">UPI</span>
+                                  <span>UPI</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handlePrintReceipt(job)}
                                   title="Receipt"
-                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1"
+                                  className="h-7 rounded-full text-[10px] font-medium bg-slate-50 hover:bg-slate-100 dark:bg-muted/50 dark:hover:bg-muted text-slate-700 dark:text-foreground flex items-center justify-center gap-1 min-w-0 px-1.5"
                                 >
                                   <Receipt className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">Bill</span>
+                                  <span>Bill</span>
                                 </button>
                               </div>
 
@@ -4111,35 +4222,72 @@ export default function App() {
                     type="button"
                     onClick={handleSaveShop}
                     disabled={isSavingShop}
-                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                    className={`h-9 px-4 text-xs font-semibold rounded-xl text-white gap-1.5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 cursor-pointer ${
+                      shopSaveSuccess
+                        ? 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-emerald-600/25'
+                        : 'bg-[#FF5722] hover:bg-[#E64A19] hover:shadow-[#FF5722]/25'
+                    }`}
                   >
-                    {isSavingShop ? 'Saving…' : 'Save & Sync Shop Info'}
+                    {isSavingShop ? (
+                      'Saving…'
+                    ) : shopSaveSuccess ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Saved
+                      </>
+                    ) : (
+                      'Save & Sync Shop Info'
+                    )}
                   </Button>
                 )}
                 {settingsTab === 'payments' && (
                   <Button
                     type="button"
-                    disabled={shopUpiId.trim() !== '' && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim())}
-                    onClick={() => {
-                      const tok = getShopToken()
-                      if (tok && shopId) {
-                        fetch(`${getApiBaseUrl()}/api/shops/upi`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
-                          body: JSON.stringify({ shop_id: shopId, upi_id: shopUpiId.trim(), payee_name: shopPayeeName.trim() || shopName }),
-                        }).catch(() => {})
+                    disabled={isSavingUpi || (shopUpiId.trim() !== '' && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(shopUpiId.trim()))}
+                    onClick={async () => {
+                      setIsSavingUpi(true)
+                      setUpiSaveSuccess(false)
+                      try {
+                        const tok = getShopToken()
+                        if (tok && shopId) {
+                          const res = await fetch(`${getApiBaseUrl()}/api/shops/upi`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                            body: JSON.stringify({ shop_id: shopId, upi_id: shopUpiId.trim(), payee_name: shopPayeeName.trim() || shopName }),
+                          })
+                          if (!res.ok) throw new Error('Failed to save UPI settings')
+                        }
+                        setUpiSaveSuccess(true)
+                        setTimeout(() => setUpiSaveSuccess(false), 3000)
+                      } catch {
+                        // ignore network error
+                      } finally {
+                        setIsSavingUpi(false)
                       }
                     }}
-                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                    className={`h-9 px-4 text-xs font-semibold rounded-xl text-white gap-1.5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 cursor-pointer ${
+                      upiSaveSuccess
+                        ? 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-emerald-600/25'
+                        : 'bg-[#FF5722] hover:bg-[#E64A19] hover:shadow-[#FF5722]/25'
+                    }`}
                   >
-                    Save &amp; Sync UPI Settings
+                    {isSavingUpi ? (
+                      'Saving…'
+                    ) : upiSaveSuccess ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Saved
+                      </>
+                    ) : (
+                      'Save & Sync UPI Settings'
+                    )}
                   </Button>
                 )}
                 {(settingsTab === 'pricing' || settingsTab === 'staff' || settingsTab === 'hardware') && (
                   <Button
                     type="button"
                     onClick={() => setShowSettings(false)}
-                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white"
+                    className="h-9 px-4 text-xs font-semibold rounded-xl bg-[#FF5722] hover:bg-[#E64A19] text-white transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:shadow-[#FF5722]/25 active:translate-y-0 cursor-pointer"
                   >
                     Done
                   </Button>
@@ -5060,21 +5208,37 @@ export default function App() {
               </Button>
               <Button
                 size="sm"
-                disabled={deleteAllConfirmText !== 'DELETE'}
-                onClick={() => {
+                disabled={deleteAllConfirmText !== 'DELETE' || isDeletingAll}
+                onClick={async () => {
+                  setIsDeletingAll(true)
                   try {
-                    const prevDeleted = JSON.parse(localStorage.getItem('purgeprint_deleted_job_ids') || '[]')
-                    const merged = Array.from(new Set([...prevDeleted, ...jobs.map(j => j.id)])).slice(-300)
-                    localStorage.setItem('purgeprint_deleted_job_ids', JSON.stringify(merged))
-                  } catch {}
-                  setJobs([])
-                  localStorage.removeItem('purgeprint_jobs_history')
-                  setShowDeleteAllModal(false)
-                  setDeleteAllConfirmText('')
+                    if (shopId) {
+                      await purgeApi.deleteAllJobs(shopId).catch(() => 0)
+                      invalidatePrintedHistoryCache()
+                    }
+                    if (hasTauriRuntime()) {
+                      const localPending = jobs.filter(j => j.channel !== 'cloud' && j.status === 'pending')
+                      for (const lj of localPending) {
+                        await invoke('cancel_job', { jobId: Number(lj.id) }).catch(() => {})
+                      }
+                    }
+                    for (const url of jobBlobCacheRef.current.values()) {
+                      if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+                    }
+                    jobBlobCacheRef.current.clear()
+                    setJobThumbs({})
+                    setJobs([])
+                    localStorage.removeItem('auraprint_jobs_history')
+                    localStorage.removeItem('purgeprint_jobs_history')
+                    setShowDeleteAllModal(false)
+                    setDeleteAllConfirmText('')
+                  } finally {
+                    setIsDeletingAll(false)
+                  }
                 }}
                 className="h-8 text-xs bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-40"
               >
-                Confirm Delete All
+                {isDeletingAll ? 'Deleting…' : 'Confirm Delete All'}
               </Button>
             </div>
           </div>

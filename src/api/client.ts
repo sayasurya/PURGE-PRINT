@@ -55,6 +55,7 @@ export type CloudPrintJob = {
   payment_status: string
   status: 'pending' | 'printed' | 'rejected'
   client_session_id?: string
+  thumbnail_data?: string | null
   created_at: string
 }
 
@@ -385,6 +386,19 @@ export const purgeApi = {
     if (!res.ok) return 0
     const data = await res.json()
     return data.rejected_count || 0
+  },
+
+  // Permanently delete all jobs for a shop from D1 + R2
+  async deleteAllJobs(shopId: string): Promise<number> {
+    const base = getApiBaseUrl()
+    const res = await fetch(`${base}/api/jobs/delete-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...shopAuthHeaders() },
+      body: JSON.stringify({ shop_id: shopId }),
+    })
+    if (!res.ok) return 0
+    const data = await res.json()
+    return data.deleted_count || 0
   },
 
   // Admin authentication (exclusive to suryasaya096@gmail.com)

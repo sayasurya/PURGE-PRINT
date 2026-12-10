@@ -1016,6 +1016,9 @@ export default {
         const cardLayout = String(formData.get('card_layout') || '')
         const totalPrice = parseFloat(String(formData.get('total_price') || '0')) || 0.0
         const clientSessionId = String(formData.get('client_session_id') || '')
+        const rawThumb = String(formData.get('thumbnail_data') || '').trim()
+        const thumbnailData =
+          rawThumb.startsWith('data:image/') && rawThumb.length <= 50 * 1024 ? rawThumb : null
 
         if (!file || !shopId) {
           return jsonResponse({ error: 'file and shop_id are required' }, 400, origin)
@@ -1045,34 +1048,65 @@ export default {
           },
         })
 
-        // Insert record into Cloudflare D1
-        await env.DB.prepare(
-          `INSERT INTO print_jobs (
-             id, shop_id, customer_name, customer_phone, file_key, file_name, file_size,
-             content_type, pages, copies, color_mode, paper_size, orientation, is_card,
-             card_layout, total_price, payment_status, status, client_session_id
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?)`
-        )
-          .bind(
-            jobId,
-            shopId,
-            customerName,
-            customerPhone,
-            r2Key,
-            file.name,
-            fileBuffer.byteLength,
-            file.type || 'application/pdf',
-            pages,
-            copies,
-            colorMode,
-            paperSize,
-            orientation,
-            isCard,
-            cardLayout,
-            totalPrice,
-            clientSessionId
+        // Insert record into Cloudflare D1 (with graceful fallback if thumbnail_data migration isn't applied yet)
+        try {
+          await env.DB.prepare(
+            `INSERT INTO print_jobs (
+               id, shop_id, customer_name, customer_phone, file_key, file_name, file_size,
+               content_type, pages, copies, color_mode, paper_size, orientation, is_card,
+               card_layout, total_price, payment_status, status, client_session_id, thumbnail_data
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?, ?)`
           )
-          .run()
+            .bind(
+              jobId,
+              shopId,
+              customerName,
+              customerPhone,
+              r2Key,
+              file.name,
+              fileBuffer.byteLength,
+              file.type || 'application/pdf',
+              pages,
+              copies,
+              colorMode,
+              paperSize,
+              orientation,
+              isCard,
+              cardLayout,
+              totalPrice,
+              clientSessionId,
+              thumbnailData
+            )
+            .run()
+        } catch {
+          await env.DB.prepare(
+            `INSERT INTO print_jobs (
+               id, shop_id, customer_name, customer_phone, file_key, file_name, file_size,
+               content_type, pages, copies, color_mode, paper_size, orientation, is_card,
+               card_layout, total_price, payment_status, status, client_session_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?)`
+          )
+            .bind(
+              jobId,
+              shopId,
+              customerName,
+              customerPhone,
+              r2Key,
+              file.name,
+              fileBuffer.byteLength,
+              file.type || 'application/pdf',
+              pages,
+              copies,
+              colorMode,
+              paperSize,
+              orientation,
+              isCard,
+              cardLayout,
+              totalPrice,
+              clientSessionId
+            )
+            .run()
+        }
 
         // Update real-time analytics table
         const scanIncrement = isCard === 1 ? 1 : 0
@@ -1183,6 +1217,7 @@ export default {
           headers.set('Content-Type', job.content_type || 'application/octet-stream')
         }
         headers.set('etag', object.httpEtag)
+        headers.set('Cache-Control', 'private, max-age=3600, immutable')
         headers.set('Content-Disposition', `inline; filename="${job.file_name}"`)
         headers.set('Access-Control-Allow-Origin', origin || '*')
         headers.set('X-Content-Type-Options', 'nosniff')
@@ -1265,6 +1300,37 @@ export default {
         }
 
         return jsonResponse({ ok: true, rejected_count: results ? results.length : 0 }, 200, origin)
+      }
+
+      // Permanently delete all jobs for a shop from D1 + R2
+      if (url.pathname === '/api/jobs/delete-all' && request.method === 'POST') {
+        const session = await requireShopSession(request, url, secret)
+        if (!session) return jsonResponse({ error: 'Unauthorized: Google Sign-In required' }, 401, origin)
+
+        const body = (await request.json()) as { shop_id: string }
+        const shopId = (body.shop_id || '').toLowerCase()
+        if (!shopId) return jsonResponse({ error: 'shop_id required' }, 400, origin)
+        if (!(await canAccessShop(env, shopId, session.email, superAdminEmail))) {
+          return jsonResponse({ error: 'Forbidden: Access denied' }, 403, origin)
+        }
+
+        const { results } = await env.DB.prepare(
+          `SELECT id, file_key FROM print_jobs WHERE shop_id = ?`
+        )
+          .bind(shopId)
+          .all<{ id: string; file_key: string }>()
+
+        await env.DB.prepare(`DELETE FROM print_jobs WHERE shop_id = ?`)
+          .bind(shopId)
+          .run()
+
+        if (results && results.length > 0) {
+          ctx.waitUntil(
+            Promise.all(results.map(r => env.BUCKET.delete(r.file_key).catch(() => {})))
+          )
+        }
+
+        return jsonResponse({ ok: true, deleted_count: results ? results.length : 0 }, 200, origin)
       }
 
       // -------------------------------------------------------------

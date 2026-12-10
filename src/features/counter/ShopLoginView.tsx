@@ -5,12 +5,11 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  MessageCircle,
   ShieldAlert,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
-import { navigateTo, siteConfig } from '../../config/siteConfig'
+import { navigateTo } from '../../config/siteConfig'
 import { PurgePrintMark } from '../../components/PurgePrintMark'
 import { purgeApi } from '../../api/client'
 
@@ -345,7 +344,7 @@ export const ShopLoginView: React.FC<ShopLoginViewProps> = ({
                 variant="outline"
                 onClick={onGoogleLogin}
                 disabled={authBusy || busy}
-                className="w-full h-10 font-semibold gap-2.5 text-sm bg-white hover:bg-slate-50 text-[#21252B] border-slate-300 shadow-sm cursor-pointer"
+                className="w-full h-10 font-semibold gap-2.5 text-sm bg-white hover:bg-slate-100 text-[#21252B] hover:text-[#21252B] border-slate-300 hover:border-slate-400 shadow-sm cursor-pointer transition-colors"
               >
                 {authBusy ? (
                   <>
@@ -434,19 +433,6 @@ export const ShopLoginView: React.FC<ShopLoginViewProps> = ({
             Your shop&apos;s print queue is private to your counter. Customer files auto-purge after printing.
           </p>
         </div>
-      </div>
-
-      {/* Bottom-Right WhatsApp Support */}
-      <div className="fixed bottom-5 right-5 z-40">
-        <a
-          href={siteConfig.support.whatsappUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-full bg-[#25D366] px-4 py-2.5 text-xs font-bold text-white shadow-lg hover:bg-[#1EBE5D] transition-colors"
-        >
-          <MessageCircle className="h-4 w-4" />
-          WhatsApp Support
-        </a>
       </div>
     </div>
   )

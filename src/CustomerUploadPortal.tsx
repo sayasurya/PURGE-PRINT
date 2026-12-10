@@ -27,6 +27,7 @@ import { buildUpiPayUri } from './features/counter/counterHelpers'
 import { Point2D, detectCardCorners, warpPerspectiveTransform } from './lib/cardDetector'
 import { LogoLoader } from './components/LogoLoader'
 import { PurgePrintMark } from './components/PurgePrintMark'
+import { generateThumbnailDataUrl } from './lib/thumbnail'
 
 // -------------------------------------------------------------
 // Bilingual Localization (Professional English & Pure Hindi)
@@ -1406,6 +1407,11 @@ export default function CustomerUploadPortal() {
       formData.append('nup', String(nup))
       formData.append('fit_mode', fitMode)
       formData.append('retention_minutes', String(Math.min(720, Math.max(5, retentionMinutes || 30))))
+
+      const thumbnailData = await generateThumbnailDataUrl(payloadBlob).catch(() => null)
+      if (thumbnailData) {
+        formData.append('thumbnail_data', thumbnailData)
+      }
 
       setSubmitProgress(80)
 
