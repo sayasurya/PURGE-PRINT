@@ -1755,7 +1755,6 @@ fn sidecar_args_with_extra(
     args
 }
 
-#[cfg(windows)]
 fn sidecar_default_args_with_extra(
     path: &Path,
     options: PrintOptions,
@@ -2139,6 +2138,18 @@ fn send_to_printer(
     path: &Path,
     title: &str,
     options: PrintOptions,
+) -> Result<String, String> {
+    run_lp(printer, path, title, options)
+}
+
+#[cfg(not(windows))]
+fn send_to_printer_extra(
+    _app: &tauri::AppHandle,
+    printer: &str,
+    path: &Path,
+    title: &str,
+    options: PrintOptions,
+    _extra_settings: Option<&str>,
 ) -> Result<String, String> {
     run_lp(printer, path, title, options)
 }
