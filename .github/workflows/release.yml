@@ -50,7 +50,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 'AuraPrint ${{ github.ref_name }}'
+          releaseName: 'PurgePrint ${{ github.ref_name }}'
           releaseBody: 'Cross-platform desktop installers for Windows (.exe) and macOS (.dmg).'
           releaseDraft: false
           prerelease: false

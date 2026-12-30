@@ -22,7 +22,7 @@ export const siteConfig = {
     releasesApiUrl: 'https://api.github.com/repos/sayasurya/AURA-PRINT/releases/latest',
     releasesListApiUrl: 'https://api.github.com/repos/sayasurya/AURA-PRINT/releases?per_page=10',
     releasesPageUrl: 'https://github.com/sayasurya/AURA-PRINT/releases',
-    fallbackVersion: 'v0.2.0',
+    fallbackVersion: 'v0.2.1',
     fallbackWindowsUrl: 'https://github.com/sayasurya/AURA-PRINT/releases/latest',
     fallbackMacUrl: 'https://github.com/sayasurya/AURA-PRINT/releases/latest',
   },

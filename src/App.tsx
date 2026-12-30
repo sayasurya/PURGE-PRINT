@@ -280,7 +280,7 @@ const PERMANENT_PUBLIC_URL =
   !window.location.hostname.includes('localhost') &&
   !window.location.hostname.includes('127.0.0.1')
     ? window.location.origin
-    : 'https://auraprint.sayasurya15.workers.dev'
+    : 'https://purgeprint.sayasurya15.workers.dev'
 
 function getDefaultPublicUrl(): string {
   return PERMANENT_PUBLIC_URL
@@ -581,7 +581,7 @@ export default function App() {
   const [printStandeeType, setPrintStandeeType] = useState<'cloud' | 'wifi'>('cloud')
   const [showHelpModal, setShowHelpModal] = useState(false)
   const [isRejectingAll, setIsRejectingAll] = useState(false)
-  const APP_VERSION = '0.2.0'
+  const APP_VERSION = '0.2.1'
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'up-to-date' | 'available' | 'error'>('idle')
   const [latestRelease, setLatestRelease] = useState<{ tag: string; url: string; name?: string } | null>(null)
   const [releaseHistory, setReleaseHistory] = useState<Array<{ tag: string; name?: string; publishedAt?: string; url: string; windowsUrl?: string; macUrl?: string }>>([])
